@@ -50,7 +50,11 @@ public:
    int               createdBarIndex;
    datetime          sweepLineTime;
    datetime          inducementOriginTime;
-   datetime          causalChochTime; // Event which initiated this LB, distinct from its origin candle.
+   datetime          causalChochTime; // Originating structural event (IND: matching CHoCH or BOS); name retained for compatibility.
+   string            sourceInducementId;
+   datetime          sourceIndKnownTime;
+   datetime          sourceIndMitigationTime;
+   datetime          registeredTime;
    datetime          guardQualifiedTime; // Structural eligibility, independent of the new-entry IND veto.
 
    bool              isMitigated;
@@ -72,6 +76,10 @@ public:
       sweepLineTime        = 0;
       inducementOriginTime = 0;
       causalChochTime = 0;
+      sourceInducementId = "";
+      sourceIndKnownTime = 0;
+      sourceIndMitigationTime = 0;
+      registeredTime = 0;
       guardQualifiedTime = 0;
       isMitigated          = false;
       mitigationTime       = 0;
@@ -126,6 +134,7 @@ struct SInducementMitigationTracker
    double            inducementLevel;
    datetime          mitigationTime;
    datetime          inducementOriginTime;
+   datetime          qualifiedTime;
    bool              chochCaptured;
 
    // Two-Step Confirmation State Tracker for 5+ prevailing structures
@@ -142,6 +151,7 @@ struct SInducementMitigationTracker
 class CLiquidityBlockLogic
   {
 private:
+   static bool       m_sameRule;
    double            m_symbolPoint;
    bool              m_trackSweepsAnywhere;
    bool              m_trackPostInducementCHoCH;
@@ -180,7 +190,8 @@ private:
 
 public:
    datetime          m_zoneStartTime;
-   CArrayObj         m_liquidity_blocks;
+   CArrayObj         m_liquidity_blocks; // Non-owning, fully qualified registration view.
+   CArrayObj         m_candidates;
    CArrayObj         m_exit_sources; // Structurally valid sources vetoed for new entries by IND overlap.
 
                      CLiquidityBlockLogic()
@@ -191,7 +202,8 @@ public:
       m_trackSweepsAnywhere       = true;
       m_trackPostInducementCHoCH = true;
       m_last_breakout_evaluated  = 0;
-      m_liquidity_blocks.FreeMode(true);
+      m_candidates.FreeMode(true);
+      m_liquidity_blocks.FreeMode(false);
       m_exit_sources.FreeMode(true);
      }
 
@@ -210,6 +222,7 @@ public:
    void              ResetState()
      {
       m_liquidity_blocks.Clear();
+      m_candidates.Clear();
       m_exit_sources.Clear();
       m_registered_lb_keys.Clear();
       ArrayResize(m_mitig_trackers, 0);
@@ -232,6 +245,85 @@ public:
      return false;
      }
 
+   static void ConfigureRegistration(bool sameRule=false) { m_sameRule=sameRule; }
+
+   // Count from this block's own origin. Never restart a broken sequence
+   // from a later event, or borrow another inducement's structure history.
+   datetime QualificationTime(CLiquidityBlock* lb,CMarketStructure* structure,datetime cutoff)
+     {
+      if(lb==NULL || structure==NULL || cutoff<=0) return 0;
+      bool ind=(lb.triggerType==LB_TRIGGER_BL_IND || lb.triggerType==LB_TRIGGER_BR_IND);
+      bool sweep=(lb.triggerType==LB_TRIGGER_BL_BSL || lb.triggerType==LB_TRIGGER_BR_SSL ||
+                  lb.triggerType==LB_TRIGGER_BL_IND_BSL || lb.triggerType==LB_TRIGGER_BR_IND_SSL);
+      if(!ind && !sweep) return 0;
+      int direction=lb.isBullish ? 1 : -1;
+      if((lb.isBullish && (lb.triggerType==LB_TRIGGER_BR_IND || lb.triggerType==LB_TRIGGER_BR_SSL || lb.triggerType==LB_TRIGGER_BR_IND_SSL)) ||
+         (!lb.isBullish && (lb.triggerType==LB_TRIGGER_BL_IND || lb.triggerType==LB_TRIGGER_BL_BSL || lb.triggerType==LB_TRIGGER_BL_IND_BSL))) return 0;
+      datetime origin=ind ? lb.causalChochTime : lb.sweepLineTime;
+      if(origin<=0 || origin>cutoff) return 0;
+      if(ind && (lb.sourceInducementId=="" || lb.sourceIndKnownTime<=0 ||
+                 lb.sourceIndMitigationTime<=0 || lb.sourceIndKnownTime>lb.sourceIndMitigationTime ||
+                 origin<=lb.sourceIndMitigationTime)) return 0;
+      bool found=false;
+      for(int e=0;e<structure.all_event_times.Total();e++)
+        {
+         if((datetime)structure.all_event_times.At(e)!=origin) continue;
+         string name=structure.all_event_names.At(e);
+         found=ind ? (name==(lb.isBullish ? "BL-CHoCH" : "BR-CHoCH") || name==(lb.isBullish ? "BL-BOS" : "BR-BOS")) :
+                     name==(lb.isBullish ? "BSL-Swept" : "SSL-Swept");
+         break;
+        }
+      if(!found) return 0;
+      if(sweep)
+        {
+         datetime confirmed=structure.GetSweepConfirmingChochTime(origin,!lb.isBullish);
+         if(confirmed<=origin || confirmed>cutoff) return 0;
+        }
+      int required=(sweep || m_sameRule) ? 2 : 1;
+      datetime previous=origin;
+      for(int step=0;step<required;step++)
+        {
+         datetime next=0; int nextDirection=0;
+         for(int e=0;e<structure.all_event_times.Total();e++)
+           {
+            datetime at=(datetime)structure.all_event_times.At(e);
+            if(at<=previous || at>cutoff || (next>0 && at>=next)) continue;
+            int side=CTradeRejectionHistory::StructureDirection(structure.all_event_names.At(e));
+            if(side==0) continue;
+            next=at; nextDirection=side;
+           }
+         if(next<=0 || nextDirection!=direction) return 0;
+         previous=next;
+        }
+      return previous;
+     }
+
+   datetime RegisteredQualificationTime(string id,CMarketStructure* structure,datetime cutoff)
+     {
+      for(int i=0;i<m_liquidity_blocks.Total();i++)
+        {
+         CLiquidityBlock* lb=(CLiquidityBlock*)m_liquidity_blocks.At(i);
+         if(lb!=NULL && lb.id==id) return QualificationTime(lb,structure,cutoff);
+        }
+      return 0;
+     }
+
+   void RefreshRegistration(CMarketStructure* structure,datetime cutoff,datetime available)
+     {
+      m_liquidity_blocks.Clear();
+      for(int i=0;i<m_candidates.Total();i++)
+        {
+         CLiquidityBlock* lb=(CLiquidityBlock*)m_candidates.At(i);
+         if(lb==NULL || QualificationTime(lb,structure,cutoff)<=0) continue;
+         if(lb.registeredTime<=0)
+           {
+            if(lb.isMitigated) continue;
+            lb.registeredTime=available;
+           }
+         m_liquidity_blocks.Add(lb);
+        }
+     }
+
    // Entry qualification; also used by prevention/exits when their policy input is enabled.
    datetime          EntryTriggerStructureTime(bool isBullish, ENUM_LB_TRIGGER triggerType,
                                                datetime sweepLineTime, CInducementLogic* indLogic,
@@ -249,12 +341,10 @@ public:
          (!isBullish && (triggerType == LB_TRIGGER_BL_BSL || triggerType == LB_TRIGGER_BL_IND_BSL)))
          return 0;
 
-      // Sweep-triggered entry setups have their own, lighter gate. The
-      // registered BSL/SSL event must still exist. The CHoCH which renames the
-      // older line into a sweep is recognition, not the extra structure. Require
-      // its next adjacent structural event to support the LB. No IND is required.
-      // A merged IND-BSL/IND-SSL LB follows this sweep path because it still
-      // has a concrete sweep trigger.
+      // A verified sweep counts as the first directional structure. Its next
+      // adjacent matching structure completes the pair, including the event
+      // that confirms/renames the sweep. Never require a third structure.
+      // Combined IND-BSL/IND-SSL sources use this same sweep qualification.
       if(sweepTrigger)
         {
          if(sweepLineTime <= 0 || sweepLineTime > cutoff)
@@ -283,7 +373,7 @@ public:
          for(int e = 0; e < structure.all_event_times.Total(); e++)
            {
             datetime eventTime = (datetime)structure.all_event_times.At(e);
-            if(eventTime <= confirmingTime || eventTime > cutoff ||
+            if(eventTime <= sweepLineTime || eventTime > cutoff ||
                (adjacentTime > 0 && eventTime >= adjacentTime))
                continue;
 
@@ -323,7 +413,9 @@ public:
       if(mitigation <= 0)
          return 0;
 
-      int consecutive = 0;
+      bool waitingForAdjacent = false;
+      string requiredChoch = isBullish ? "BL-CHoCH" : "BR-CHoCH";
+      string requiredBos = isBullish ? "BL-BOS" : "BR-BOS";
       datetime lastEvent = 0;
       for(int e = 0; e < structure.all_event_times.Total(); e++)
         {
@@ -342,16 +434,89 @@ public:
                continue;
 
          lastEvent = eventTime;
-         if(direction == (isBullish ? 1 : -1))
-           {
-            consecutive++;
-            if(consecutive >= 2)
-               return eventTime;
-           }
-         else
-            consecutive = 0;
+         // A valid mitigated IND can start its same-TF pair with matching
+         // CHoCH OR BOS, including a CHoCH renamed to BOS. The next
+         // adjacent structure must still have the same direction.
+         if(waitingForAdjacent && direction == (isBullish ? 1 : -1))
+            return eventTime;
+         waitingForAdjacent = (name == requiredChoch || name == requiredBos);
         }
       return 0;
+     }
+
+   // Additional setup-entry gate only. A BSL/SSL is not one of the two
+   // required following structures. The recognition CHoCH or renamed BOS
+   // counts as the first; its adjacent same-direction successor is the second.
+   // Keep EntryTriggerStructureTime/GuardSourceReady unchanged for protection,
+   // and keep the existing qualification anchor for valid-touch/pivot checks.
+   bool SetupSweepEntryReady(bool isBullish, ENUM_LB_TRIGGER triggerType,
+                            datetime sweepLineTime, CMarketStructure* structure,
+                            datetime cutoff)
+     {
+      bool sweepTrigger=(triggerType==LB_TRIGGER_BL_BSL || triggerType==LB_TRIGGER_BR_SSL ||
+                         triggerType==LB_TRIGGER_BL_IND_BSL || triggerType==LB_TRIGGER_BR_IND_SSL);
+      if(!sweepTrigger) return true;
+      datetime first=EntryTriggerStructureTime(isBullish,triggerType,sweepLineTime,NULL,structure,cutoff);
+      if(first<=0) return false;
+
+      datetime second=0;
+      int secondDirection=0;
+      for(int e=0;e<structure.all_event_times.Total();e++)
+        {
+         datetime at=(datetime)structure.all_event_times.At(e);
+         if(at<=first || at>cutoff || (second>0 && at>=second)) continue;
+         string name=structure.all_event_names.At(e);
+         int direction=0;
+         if(name=="BL-BOS" || name=="BL-CHoCH" || name=="BSL-Swept") direction=1;
+         else if(name=="BR-BOS" || name=="BR-CHoCH" || name=="SSL-Swept") direction=-1;
+         if(direction==0) continue;
+         second=at;
+         secondDirection=direction;
+        }
+      return (second>0 && secondDirection==(isBullish ? 1 : -1));
+     }
+
+   // Entry-only extension for a formed, qualified IND LB. Its causal matching
+   // CHoCH or BOS follows valid IND mitigation; require one or two additional adjacent
+   // matching structures on this setup TF. Do not shift the qualification/touch
+   // anchor or change protection/exit eligibility. Merged sweep types retain
+   // their existing SetupSweepEntryReady policy.
+   bool SetupIndEntryReady(bool isBullish, ENUM_LB_TRIGGER triggerType,
+                           datetime causalTime, CMarketStructure* structure,
+                           datetime cutoff, bool applySameRuleOnBothTypeOfLBs=false)
+     {
+      if(triggerType!=LB_TRIGGER_BL_IND && triggerType!=LB_TRIGGER_BR_IND) return true;
+      if((isBullish && triggerType!=LB_TRIGGER_BL_IND) ||
+         (!isBullish && triggerType!=LB_TRIGGER_BR_IND) ||
+         structure==NULL || causalTime<=0 || causalTime>cutoff) return false;
+      bool causalFound=false;
+      for(int e=0;e<structure.all_event_times.Total();e++)
+        {
+         if((datetime)structure.all_event_times.At(e)!=causalTime) continue;
+         string name=structure.all_event_names.At(e);
+         causalFound=(name==(isBullish ? "BL-CHoCH" : "BR-CHoCH") ||
+                      name==(isBullish ? "BL-BOS" : "BR-BOS"));
+         break;
+        }
+      if(!causalFound) return false;
+      datetime previous=causalTime;
+      int requiredAdditional=(applySameRuleOnBothTypeOfLBs ? 2 : 1);
+      for(int step=0;step<requiredAdditional;step++)
+        {
+         datetime next=0;
+         int nextDirection=0;
+         for(int e=0;e<structure.all_event_times.Total();e++)
+           {
+            datetime at=(datetime)structure.all_event_times.At(e);
+            if(at<=previous || at>cutoff || (next>0 && at>=next)) continue;
+            int direction=CTradeRejectionHistory::StructureDirection(structure.all_event_names.At(e));
+            if(direction==0) continue;
+            next=at; nextDirection=direction;
+           }
+         if(next<=0 || nextDirection!=(isBullish ? 1 : -1)) return false;
+         previous=next;
+        }
+      return true;
      }
 
    // IND overlap forbids opening a trade from this source; it does not erase
@@ -365,8 +530,7 @@ public:
       if(!applyPolicy) return true;
       if(source.guardQualifiedTime<=0)
         {
-         datetime qualified=EntryTriggerStructureTime(source.isBullish,source.triggerType,
-                                source.sweepLineTime,inducements,structure,cutoff);
+         datetime qualified=QualificationTime(source,structure,cutoff);
          if(qualified<=0) return false;
          source.guardQualifiedTime=available;
          PrintFormat("[LB GUARD ARMED] source=%s side=%s trigger=%s structure=%s available=%s; entry remains vetoed by IND overlap",
@@ -424,9 +588,10 @@ public:
      }
 
    void RecordExitSource(bool bull, ENUM_LB_TRIGGER trigger, double high, double low,
-                         datetime origin, int bar, datetime sweep, datetime cause)
+                         datetime origin, int bar, datetime sweep, datetime cause,
+                         string sourceId="",datetime sourceKnown=0,datetime sourceMitigation=0)
      {
-      if(cause<=0) return; // A source must have an explicit confirmed CHoCH link.
+      if(cause<=0) return; // A source must have an explicit confirmed structural link.
       string id="EXIT_ONLY_LB_"+(bull ? "BULL_" : "BEAR_")+IntegerToString((long)origin)+"_"+IntegerToString((long)cause);
       for(int i=0;i<m_exit_sources.Total();i++)
         {
@@ -437,6 +602,9 @@ public:
       source.id=id; source.isBullish=bull; source.triggerType=trigger;
       source.zoneHigh=high; source.zoneLow=low; source.createdTime=origin;
       source.createdBarIndex=bar; source.sweepLineTime=sweep; source.causalChochTime=cause;
+      source.sourceInducementId=sourceId;
+      source.sourceIndKnownTime=sourceKnown;
+      source.sourceIndMitigationTime=sourceMitigation;
       m_exit_sources.Add(source);
      }
 
@@ -451,7 +619,12 @@ public:
          for(int e=structure.all_event_times.Total()-1;e>=0;e--)
             if((datetime)structure.all_event_times.At(e)==source.causalChochTime)
               {
-               valid=structure.all_event_names.At(e)==(source.isBullish ? "BL-CHoCH" : "BR-CHoCH");
+               string name=structure.all_event_names.At(e);
+               bool indSource=(source.triggerType==LB_TRIGGER_BL_IND || source.triggerType==LB_TRIGGER_BR_IND);
+               // IND guards retain their causal link through CHoCH -> BOS
+               // renaming. Sweep-source validation keeps its existing rule.
+               valid=(name==(source.isBullish ? "BL-CHoCH" : "BR-CHoCH") ||
+                      (indSource && name==(source.isBullish ? "BL-BOS" : "BR-BOS")));
                break;
               }
          if(!valid) { m_exit_sources.Delete(i); continue; }
@@ -462,9 +635,13 @@ public:
      }
 
    // Register Liquidity Block with active Inducement overlap filter
-   void              RegisterLiquidityBlock(bool isBull, ENUM_LB_TRIGGER trigger, double zHigh, double zLow, datetime zTime, int barIdx, datetime sweepLineTime, CInducementLogic* indLogic, datetime indOriginTime = 0, datetime causalChoch = 0)
+   void              RegisterLiquidityBlock(bool isBull, ENUM_LB_TRIGGER trigger, double zHigh, double zLow, datetime zTime, int barIdx, datetime sweepLineTime, CInducementLogic* indLogic, datetime indOriginTime = 0, datetime causalChoch = 0,
+                                        string sourceId="", datetime sourceKnown=0, datetime sourceMitigation=0)
      {
       if(zTime < m_zoneStartTime) return;
+      bool indTrigger=(trigger==LB_TRIGGER_BL_IND || trigger==LB_TRIGGER_BR_IND);
+      if(indTrigger && (sourceId=="" || sourceKnown<=0 || sourceMitigation<=0 ||
+                        sourceKnown>sourceMitigation || causalChoch<=sourceMitigation)) return;
       // OVERLAP FILTER:
       // A BR-LB (SSL/IND) is invalid if its pivot candle originates / lies in the premises of an active BR-IND
       // A BL-LB (BSL/IND) is invalid if its pivot candle originates / lies in the premises of an active BL-IND
@@ -481,7 +658,7 @@ public:
                   iz.isBullish, iz.zoneLow, iz.zoneHigh, indTime, iz.mitigationTime))
               {
                // Reject new entries here, but retain the structure for protecting an existing opposite trade.
-               RecordExitSource(isBull,trigger,zHigh,zLow,zTime,barIdx,sweepLineTime,causalChoch);
+               RecordExitSource(isBull,trigger,zHigh,zLow,zTime,barIdx,sweepLineTime,causalChoch,sourceId,sourceKnown,sourceMitigation);
                return;
               }
            }
@@ -489,9 +666,9 @@ public:
 
       // Check if already registered
       double zoneTolerance = MathMax(m_symbolPoint, 1e-10);
-      for(int i = 0; i < m_liquidity_blocks.Total(); i++)
+      for(int i = 0; i < m_candidates.Total(); i++)
         {
-         CLiquidityBlock* exist = (CLiquidityBlock*)m_liquidity_blocks.At(i);
+         CLiquidityBlock* exist = (CLiquidityBlock*)m_candidates.At(i);
          if(exist != NULL && CheckPointer(exist) == POINTER_DYNAMIC && CTradeRejection::SameLB(isBull, zTime, zLow, zHigh, exist.isBullish, exist.createdTime, exist.zoneLow, exist.zoneHigh, zoneTolerance))
            {
             if(exist.triggerType != LB_TRIGGER_BL_IND_BSL && exist.triggerType != LB_TRIGGER_BR_IND_SSL)
@@ -508,7 +685,13 @@ public:
                         exist.triggerType = trigger;
               }
 
-            if(causalChoch > 0) exist.causalChochTime = causalChoch;
+            if(causalChoch > 0 && exist.causalChochTime<=0) exist.causalChochTime = causalChoch;
+            if(sourceId!="" && exist.sourceInducementId=="")
+              {
+               exist.sourceInducementId=sourceId;
+               exist.sourceIndKnownTime=sourceKnown;
+               exist.sourceIndMitigationTime=sourceMitigation;
+              }
             if(sweepLineTime > 0 && exist.sweepLineTime == 0)
                exist.sweepLineTime = sweepLineTime;
 
@@ -534,8 +717,11 @@ public:
       lb.sweepLineTime        = sweepLineTime;
       lb.inducementOriginTime = indOriginTime;
       lb.causalChochTime = causalChoch;
+      lb.sourceInducementId=sourceId;
+      lb.sourceIndKnownTime=sourceKnown;
+      lb.sourceIndMitigationTime=sourceMitigation;
 
-      m_liquidity_blocks.Add(lb);
+      m_candidates.Add(lb);
       m_registered_lb_keys.Add(key);
      }
 
@@ -595,12 +781,12 @@ public:
       for(int s = 0; s < ms.swept_bsl_times.Total(); s++)
         {
          datetime sweptTime = (datetime)ms.swept_bsl_times.At(s);
-         for(int i = m_liquidity_blocks.Total() - 1; i >= 0; i--)
+         for(int i = m_candidates.Total() - 1; i >= 0; i--)
            {
-            CLiquidityBlock* lb = (CLiquidityBlock*)m_liquidity_blocks.At(i);
+            CLiquidityBlock* lb = (CLiquidityBlock*)m_candidates.At(i);
             if(lb != NULL && lb.triggerType == LB_TRIGGER_BR_IND && lb.sweepLineTime == sweptTime)
               {
-               m_liquidity_blocks.Delete(i);
+               m_candidates.Delete(i);
               }
            }
         }
@@ -609,19 +795,19 @@ public:
       for(int s = 0; s < ms.swept_ssl_times.Total(); s++)
         {
          datetime sweptTime = (datetime)ms.swept_ssl_times.At(s);
-         for(int i = m_liquidity_blocks.Total() - 1; i >= 0; i--)
+         for(int i = m_candidates.Total() - 1; i >= 0; i--)
            {
-            CLiquidityBlock* lb = (CLiquidityBlock*)m_liquidity_blocks.At(i);
+            CLiquidityBlock* lb = (CLiquidityBlock*)m_candidates.At(i);
             if(lb != NULL && lb.triggerType == LB_TRIGGER_BL_IND && lb.sweepLineTime == sweptTime)
               {
-               m_liquidity_blocks.Delete(i);
+               m_candidates.Delete(i);
               }
            }
         }
 
-      for(int i = m_liquidity_blocks.Total() - 1; i >= 0; i--)
+      for(int i = m_candidates.Total() - 1; i >= 0; i--)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)m_liquidity_blocks.At(i);
+         CLiquidityBlock* lb = (CLiquidityBlock*)m_candidates.At(i);
          if(lb == NULL || CheckPointer(lb) != POINTER_DYNAMIC)
             continue;
 
@@ -644,7 +830,7 @@ public:
                   if(m_registered_lb_keys.At(k) == sweep_key || m_registered_lb_keys.At(k) == lb.id)
                      m_registered_lb_keys.Delete(k);
                  }
-               m_liquidity_blocks.Delete(i);
+               m_candidates.Delete(i);
               }
            }
          else
@@ -721,7 +907,8 @@ public:
       for(int z = 0; z < indLogic.m_zones.Total(); z++)
         {
          CInducementZone* ind = (CInducementZone*)indLogic.m_zones.At(z);
-         if(ind == NULL || CheckPointer(ind) != POINTER_DYNAMIC || !ind.isInducement || !ind.isMitigated || ind.mitigationTime == 0)
+         if(ind == NULL || CheckPointer(ind) != POINTER_DYNAMIC || !ind.isInducement || !ind.isMitigated || ind.mitigationTime == 0 ||
+            ind.qualifiedTime<=0 || ind.qualifiedTime>ind.mitigationTime)
             continue;
 
          bool alreadyTracked = false;
@@ -743,6 +930,7 @@ public:
             m_mitig_trackers[sz].inducementLevel      = ind.isBullish ? ind.zoneLow : ind.zoneHigh;
             m_mitig_trackers[sz].mitigationTime       = ind.mitigationTime;
             m_mitig_trackers[sz].inducementOriginTime = ind.createdTime;
+            m_mitig_trackers[sz].qualifiedTime = ind.qualifiedTime;
             m_mitig_trackers[sz].chochCaptured        = false;
             m_mitig_trackers[sz].waitingForBOS        = false;
             m_mitig_trackers[sz].chochTime            = 0;
@@ -790,7 +978,7 @@ public:
                if(ms.trend == 1 && (ms.ev1_name == "BL-BOS" || ms.ev2_name == "BL-BOS"))
                  {
                   RegisterLiquidityBlock(true, LB_TRIGGER_BL_IND, m_mitig_trackers[t].pendingZHigh, m_mitig_trackers[t].pendingZLow,
-                                         m_mitig_trackers[t].pendingProtTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, m_mitig_trackers[t].chochTime);
+                                         m_mitig_trackers[t].pendingProtTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, m_mitig_trackers[t].chochTime, m_mitig_trackers[t].inducementId, m_mitig_trackers[t].qualifiedTime, m_mitig_trackers[t].mitigationTime);
                   m_mitig_trackers[t].chochCaptured = true;
                   m_mitig_trackers[t].waitingForBOS = false;
                  }
@@ -822,7 +1010,7 @@ public:
                        }
                      else
                        {
-                        RegisterLiquidityBlock(true, LB_TRIGGER_BL_IND, zHigh, zLow, protTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, ms.ev1_name == "BL-CHoCH" ? boTime : 0);
+                        RegisterLiquidityBlock(true, LB_TRIGGER_BL_IND, zHigh, zLow, protTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, ((ms.ev1_name == "BL-CHoCH" || ms.ev1_name == "BL-BOS") ? boTime : 0), m_mitig_trackers[t].inducementId, m_mitig_trackers[t].qualifiedTime, m_mitig_trackers[t].mitigationTime);
                         m_mitig_trackers[t].chochCaptured = true;
                        }
                     }
@@ -840,7 +1028,7 @@ public:
                if(ms.trend == -1 && (ms.ev1_name == "BR-BOS" || ms.ev2_name == "BR-BOS"))
                  {
                   RegisterLiquidityBlock(false, LB_TRIGGER_BR_IND, m_mitig_trackers[t].pendingZHigh, m_mitig_trackers[t].pendingZLow,
-                                         m_mitig_trackers[t].pendingProtTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, m_mitig_trackers[t].chochTime);
+                                         m_mitig_trackers[t].pendingProtTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, m_mitig_trackers[t].chochTime, m_mitig_trackers[t].inducementId, m_mitig_trackers[t].qualifiedTime, m_mitig_trackers[t].mitigationTime);
                   m_mitig_trackers[t].chochCaptured = true;
                   m_mitig_trackers[t].waitingForBOS = false;
                  }
@@ -872,7 +1060,7 @@ public:
                        }
                      else
                        {
-                        RegisterLiquidityBlock(false, LB_TRIGGER_BR_IND, zHigh, zLow, protTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, ms.ev1_name == "BR-CHoCH" ? boTime : 0);
+                        RegisterLiquidityBlock(false, LB_TRIGGER_BR_IND, zHigh, zLow, protTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, ((ms.ev1_name == "BR-CHoCH" || ms.ev1_name == "BR-BOS") ? boTime : 0), m_mitig_trackers[t].inducementId, m_mitig_trackers[t].qualifiedTime, m_mitig_trackers[t].mitigationTime);
                         m_mitig_trackers[t].chochCaptured = true;
                        }
                     }
@@ -883,9 +1071,9 @@ public:
      }
    void              UpdateLBMitigations(int current_i, const datetime &time[], const double &high[], const double &low[])
      {
-      for(int i = 0; i < m_liquidity_blocks.Total(); i++)
+      for(int i = 0; i < m_candidates.Total(); i++)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)m_liquidity_blocks.At(i);
+         CLiquidityBlock* lb = (CLiquidityBlock*)m_candidates.At(i);
          if(lb == NULL || CheckPointer(lb) != POINTER_DYNAMIC || lb.isMitigated)
             continue;
 
@@ -919,9 +1107,9 @@ public:
          return;
       int p_total = zz.pivots.Total();
 
-      for(int i = 0; i < m_liquidity_blocks.Total(); i++)
+      for(int i = 0; i < m_candidates.Total(); i++)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)m_liquidity_blocks.At(i);
+         CLiquidityBlock* lb = (CLiquidityBlock*)m_candidates.At(i);
          if(lb == NULL || CheckPointer(lb) != POINTER_DYNAMIC || lb.isMitigated)
             continue;
 
@@ -968,17 +1156,22 @@ public:
      {
       if(zz != NULL) m_zoneStartTime = zz.zoneStartTime;
       if(time[current_i] < m_zoneStartTime) return;
+      m_liquidity_blocks.Clear();
       ProcessSweptAnywhere(current_i, time, high, low, ms, sp, zz, indLogic);
       SyncInducementMitigations(indLogic);
       ProcessPostInducementCHoCH(current_i, time, high, low, ms, sp, indLogic);
       UpdateLBMitigations(current_i, time, high, low);
       UpdateLBTouches(current_i, time, high, low, zz);
       RefreshExitSources(ms,time[current_i],high[current_i],low[current_i]);
+      int seconds=PeriodSeconds(ms!=NULL ? ms.m_tf : (ENUM_TIMEFRAMES)_Period);
+      RefreshRegistration(ms,time[current_i],time[current_i]+seconds);
 
       if(ms != NULL && CheckPointer(ms) == POINTER_DYNAMIC)
          m_last_breakout_evaluated = ms.last_breakout_time;
      }
   };
+
+bool CLiquidityBlockLogic::m_sameRule=false;
 
 #endif
 //+------------------------------------------------------------------+

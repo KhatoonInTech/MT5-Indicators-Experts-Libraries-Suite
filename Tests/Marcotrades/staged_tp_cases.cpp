@@ -6,10 +6,15 @@ SMarcoTPPlan plan(bool buy=true,double lb=120,double ind=130,int priority=0,doub
 void bar(SMarcoTPPlan&p,double o,double h,double l,double c,bool vicinity=false,bool rejection=false){
  double last=0;CMarcoStagedTP::Bar(p,1000,o,h,l,c,vicinity,1,rejection,900,last);
 }
-void reset(){files.clear();handles.clear();volume=4;sl=90;tp=130;bid=ask=100;sends=mode=0;modifyAllowed=enabled=true;clockNow=1000;}
+void reset(){files.clear();handles.clear();volume=4;sl=90;tp=130;bid=ask=100;sends=mode=0;givebackQuoteAfterCheck=0;modifyAllowed=enabled=true;clockNow=1000;}
 void save(const SMarcoTPPlan&p){SMarcoLiveTPState s{};s.plan=p;s.lots=4;s.riskCash=40;s.pendingStage=-1;assert(CMarcoLiveStagedTP::Save(magic,identifier,s));}
 SMarcoLiveTPState load(){SMarcoLiveTPState s;assert(CMarcoLiveStagedTP::Load(magic,identifier,s));return s;}
 bool manage(CTrade&t){return CMarcoLiveStagedTP::Manage(t,magic,identifier,"TEST",false,1,1);}
+SMarcoTPPlan legacyFallback(bool buy){
+ auto p=plan(buy,0,0,0,1);
+ CMarcoStagedTP::RebaseFill(p,100,3,0,.01,2);
+ return p;
+}
 int main(){
  // New sequence primitives: quarter sizing respects the broker grid and can
  // account for a losing partial without silently enabling a breakeven stop.
@@ -49,6 +54,8 @@ int main(){
    double distance[3];for(int n=0;n<3;n++)distance[order[n]]=10.0*(n+1);
    int d=buy?1:-1;
    auto q=plan(buy,mask&1?100+d*distance[0]:0,mask&2?100+d*distance[1]:0,priority,distance[2]/10);
+   // This matrix checks the original zone/legacy allocation policy.
+   if(mask==0){q=plan(buy,0,0,priority,1);CMarcoStagedTP::RebaseFill(q,100,distance[2]/10,0,.01,2);}
    int major=CMarcoStagedTP::Primary(q);bool majorFilled=false;int quarters=0;
    while(CMarcoStagedTP::Next(q)>=0){
     int stage=CMarcoStagedTP::Next(q);double allocation=q.fraction[stage];
@@ -72,10 +79,10 @@ int main(){
  bar(p,101,111,101,110);eq(p.remaining,0);eq(p.realizedR,-.5);
  // All three are reached in one continuous favorable leg: 25/50/25, weighted 2R.
  p=plan();bar(p,100,131,99,130);eq(p.remaining,0);eq(p.realizedR,2);
- // Fallback-only policy is R plus one, NOT R times two (R=2 => 2R and 3R).
- p=plan(true,0,0,2,2);eq(p.price[0],120);eq(p.price[1],130);
- bar(p,100,121,99,120);eq(p.remaining,.25);eq(p.realizedR,1.5);
- bar(p,121,131,120,130);eq(p.remaining,0);eq(p.realizedR,2.25);
+ // Fallback-only RR=2 now closes equal halves at 1R and 2R.
+ p=plan(true,0,0,2,2);eq(p.price[0],110);eq(p.price[1],120);
+ bar(p,100,111,99,110);eq(p.remaining,.5);eq(p.realizedR,.5);
+ bar(p,111,121,110,120);eq(p.remaining,0);eq(p.realizedR,1.5);
  // Initial SL, adverse gap, favorable gap, equal targets.
  p=plan();bar(p,100,105,89,92);eq(p.realizedR,-1);eq(p.remaining,0);
  p=plan();bar(p,85,95,80,90);eq(p.realizedR,-1.5);
@@ -142,7 +149,7 @@ int main(){
  reset();save(plan());state=load();state.plan.vicinityTime[2]=900;
  CMarcoLiveStagedTP::Save(magic,identifier,state);bid=ask=109.5;mode=2;
  CMarcoLiveStagedTP::Manage(trade,magic,identifier,"TEST",true,1,1);
- eq(load().pendingStage,9);eq(sl,90);eq(sends,1);
+ eq(load().pendingStage,MARCO_TP_VICINITY+2);eq(sl,90);eq(sends,1);
  volume-=pending.volume;mode=0;
  CMarcoLiveStagedTP::Manage(trade,magic,identifier,"TEST",true,1,1);
  eq(sl,100);eq(volume,3);eq(sends,1);
@@ -182,7 +189,7 @@ int main(){
  // Timeout survives reload: no duplicate half request; reconcile actual reduction once.
  reset();save(plan());bid=ask=105;mode=2;
  CMarcoLiveStagedTP::Manage(trade,magic,identifier,"TEST",false,1,1,1);eq(sends,1);
- clockNow+=10;manage(trade);eq(sends,1);eq(load().pendingStage,3);
+ clockNow+=10;manage(trade);eq(sends,1);eq(load().pendingStage,MARCO_TP_HALF);
  volume-=pending.volume;mode=0;manage(trade);eq(volume,2);eq(sends,1);eq(sl,100);eq(load().plan.structureClosed[0],.5);
  // Full close upgrades an already pending partial without sending a duplicate.
  reset();save(plan());bid=ask=105;mode=2;
@@ -236,6 +243,133 @@ int main(){
  // A v1 state remains readable and upgrades on the next save.
  reset();save(plan());auto &old=files[CMarcoLiveStagedTP::Path(magic,identifier)];old.resize(256);
  int32_t version=1;std::memcpy(old.data(),&version,4);state=load();eq(state.structureAction,0);eq(state.plan.structureClosed[0],0);
- assert(CMarcoLiveStagedTP::Save(magic,identifier,state));eq(files[CMarcoLiveStagedTP::Path(magic,identifier)].size(),448);
+ assert(CMarcoLiveStagedTP::Save(magic,identifier,state));eq(files[CMarcoLiveStagedTP::Path(magic,identifier)].size(),676);
+
+ // Real distance policy + unchanged replay and live managers: reaching vicinity
+ // must arm the pending stage without moving TP or closing it before rejection.
+ for(bool buy:{false,true})for(bool inside:{false,true})for(bool enabledVicinity:{false,true}){
+  int d=buy?1:-1;
+  for(auto setting:{TP_VICINITY_PRICE_PERCENTAGE,TP_VICINITY_PIP_SIZE}){
+   assert(CMarcoTPVicinity::Configure(setting,.05,5));
+   double vicinity=0;assert(CMarcoTPVicinity::Distance(5,.01,100,vicinity));eq(vicinity,.05);
+   double near=100+d*(inside?9.96:9.94),start=100+d*9.8,finish=100+d*9.9,last=0;
+   auto replay=plan(buy,0,0);double target=replay.price[0];
+   CMarcoStagedTP::Bar(replay,1000,start,std::max(start,near),std::min(start,near),finish,
+                       enabledVicinity,vicinity,false,900,last);
+   eq(replay.remaining,1);eq(replay.price[0],target);
+   eq(replay.vicinityTime[0]>0,inside&&enabledVicinity);
+   double next=100+d*9.7;
+   CMarcoStagedTP::Bar(replay,1060,finish,std::max(finish,next),std::min(finish,next),next,
+                       enabledVicinity,vicinity,true,1000,last);
+   eq(replay.remaining,inside&&enabledVicinity?.25:1);
+   eq(replay.price[0],target);
+   reset();auto livePlan=plan(buy,0,0);save(livePlan);bid=ask=near;
+   CTrade vicinityTrade;
+   CMarcoLiveStagedTP::Manage(vicinityTrade,magic,identifier,"TEST",enabledVicinity,vicinity,1);
+   eq(load().plan.vicinityTime[0]>0,inside&&enabledVicinity);
+   eq(volume,4);eq(load().plan.price[0],target);
+  }
+ }
+
+ // Profit giveback: price R is independent of earlier realized losses/volume.
+ for(bool buy:{false,true}) {
+  int d=buy?1:-1;
+  auto q=legacyFallback(buy);
+  CMarcoStagedTP::GivebackObserve(q,100+d*15,3);
+  eq(q.giveback.armed,false);
+  CMarcoStagedTP::StructureExit(q,false,.25,100-d*2,1010,4,.01,.01,false);
+  eq(q.giveback.profitBooked,false);eq(q.remaining,.75);
+  CMarcoStagedTP::GivebackTick(q,1021,100+d*18,3);
+  eq(q.giveback.armed,true);
+  CMarcoStagedTP::GivebackTick(q,1022,100+d*22,3);
+  CMarcoStagedTP::GivebackTick(q,1050,100+d*11,3);
+  eq(q.giveback.pending,false); // intrabar drawdown alone is insufficient
+  CMarcoStagedTP::GivebackTick(q,1079,100+d*15,3);
+  CMarcoStagedTP::GivebackTick(q,1080,100+d*13,3);
+  eq(q.giveback.pending,false); // previous minute recovered above trigger
+  CMarcoStagedTP::GivebackTick(q,1139,100+d*12,3);
+  CMarcoStagedTP::GivebackTick(q,1140,100+d*14,3);
+  eq(q.giveback.pending,true);eq(q.giveback.confirmed,1140);
+  eq(q.giveback.peakR,2.2); // first new-minute quote doesn't change close decision
+  double lots=CMarcoStagedTP::HalfLots(4*q.remaining,.01,.01);
+  eq(lots,1.5);
+  double initialStop=CMarcoStagedTP::Stop(q), originalStructure=q.structureClosed[0];
+  CMarcoStagedTP::GivebackFill(q,lots,100+d*14,1140,4,.01,.01);
+  eq(q.remaining,.375);eq(q.giveback.closed,.375);eq(q.giveback.done,true);
+  eq(q.giveback.profitBooked,true);eq(q.giveback.pending,false);
+  eq(CMarcoStagedTP::Stop(q),initialStop);eq(q.structureClosed[0],originalStructure);
+  double allocation=0;for(int k=0;k<q.count;k++)allocation+=q.fraction[k]-q.closed[k];
+  eq(allocation,q.remaining);
+  CMarcoStagedTP::GivebackTick(q,1200,100,3);eq(q.giveback.pending,false);
+
+  // Any positive fill blocks eligibility, even when net realized R remains negative.
+  q=legacyFallback(buy);
+  CMarcoStagedTP::Exit(q,-1,.5,100-d*8,1000);
+  CMarcoStagedTP::Exit(q,-1,.1,100+d,1001);
+  assert(q.realizedR<0);eq(q.giveback.profitBooked,true);
+  CMarcoStagedTP::GivebackObserve(q,100+d*22,3);eq(q.giveback.armed,false);
+  // Breakeven does not disqualify; neither does a later losing partial.
+  q=legacyFallback(buy);CMarcoStagedTP::Exit(q,-1,.25,100,1000);
+  CMarcoStagedTP::GivebackObserve(q,100+d*22,3);
+  CMarcoStagedTP::Exit(q,-1,.25,100-d,1001);
+  CMarcoStagedTP::GivebackConfirm(q,100+d*12,1080);eq(q.giveback.pending,true);
+  CMarcoStagedTP::Exit(q,-1,.1,100+d,1080);eq(q.giveback.pending,false);
+
+  // A new minute's higher peak cannot retroactively trigger the prior close.
+  q=legacyFallback(buy);
+  CMarcoStagedTP::GivebackTick(q,1078,100+d*18,3);
+  CMarcoStagedTP::GivebackTick(q,1079,100+d*15,3);
+  CMarcoStagedTP::GivebackTick(q,1080,100+d*28,3);
+  eq(q.giveback.pending,false);eq(q.giveback.peakR,2.8);
+
+  // Live persistence, next-tick execution, one-shot fill and no implicit BE.
+  reset();save(legacyFallback(buy));CTrade givebackTrade;
+  auto run=[&](datetime at,double r) { clockNow=at;bid=ask=100+d*r*10;
+   return CMarcoLiveStagedTP::Manage(givebackTrade,magic,identifier,"TEST",false,0,1,0,3); };
+  run(1020,1.5);eq(load().plan.giveback.armed,false);
+  run(1030,2.263);run(1079,1.263);eq(sends,0);
+  run(1080,1.2);eq(sends,1);eq(volume,2);eq(load().plan.giveback.done,true);
+  eq(load().plan.giveback.closed,.5);eq(load().plan.breakeven,false);
+  run(1140,.1);eq(sends,1);
+
+  // A TP executed on the confirmation tick wins over the new partial.
+  reset();save(legacyFallback(buy));run(1020,2.2);run(1079,1.2);run(1080,3.1);
+  eq(sends,1);eq(volume,1);eq(load().plan.giveback.closed,0);
+  eq(load().plan.giveback.profitBooked,true);
+
+  // Timeout: durable intent blocks duplicate requests; confirmed reduction books once.
+  reset();save(legacyFallback(buy));run(1020,2.2);run(1079,1.2);mode=2;run(1080,1.1);
+  eq(sends,1);eq(load().pendingStage,MARCO_TP_GIVEBACK);run(1081,1.1);eq(sends,1);
+  volume-=pending.volume;mode=0;run(1082,1.1);eq(sends,1);eq(load().plan.giveback.done,true);
+
+  // Loss/BE closing quotes cannot confirm. Profit recovery needs a new M1 close.
+  for(double r:{-.2,0.}){
+   reset();save(legacyFallback(buy));run(1020,2.2);run(1079,r);run(1080,1.1);
+   eq(sends,0);eq(volume,4);eq(load().plan.giveback.pending,false);eq(load().plan.giveback.armed,true);
+   run(1139,1.1);run(1140,1.0);eq(sends,1);eq(volume,2);
+  }
+  // Profit confirmed at close, but next executable quote is loss/BE: skip, do not consume eligibility.
+  for(double r:{-.2,0.}){
+   reset();save(legacyFallback(buy));run(1020,2.2);run(1079,1.2);run(1080,r);
+   eq(sends,0);eq(volume,4);eq(load().plan.giveback.profitBooked,false);eq(load().plan.giveback.done,false);
+   eq(load().plan.giveback.pending,false);run(1081,1.1);eq(sends,0);
+   run(1139,1.1);run(1140,1.0);eq(sends,1);eq(volume,2);
+  }
+  // Quote crosses entry DURING preflight. The final submission guard must catch it.
+  reset();save(legacyFallback(buy));run(1020,2.2);run(1079,1.2);
+  givebackQuoteAfterCheck=100-d*2;run(1080,1.1);
+  eq(sends,0);eq(volume,4);eq(load().pendingStage,-1);eq(load().plan.giveback.pending,false);
+  eq(load().plan.giveback.done,false);run(1081,1.1);eq(sends,0);
+  // Correct executable side matters when Bid/Ask straddle entry.
+  reset();save(legacyFallback(buy));run(1020,2.2);run(1079,1.2);
+  clockNow=1080;bid=99;ask=101;
+  CMarcoLiveStagedTP::Manage(givebackTrade,magic,identifier,"TEST",false,0,1,0,3);
+  eq(sends,0);eq(volume,4);eq(load().plan.giveback.pending,false);
+  // A persisted pending signal from an older version cannot bypass the guard.
+  reset();auto persisted=legacyFallback(buy);persisted.giveback.armed=true;persisted.giveback.pending=true;
+  persisted.giveback.peakR=2.2;persisted.giveback.confirmed=1020;save(persisted);run(1080,-.2);
+  eq(sends,0);eq(volume,4);eq(load().plan.giveback.pending,false);
+
+ }
  std::cout<<"PASS: "<<checks<<" assertions; staged TP, structural exits, half-remaining sizing, durable broker retries and v1 migration\n";
 }

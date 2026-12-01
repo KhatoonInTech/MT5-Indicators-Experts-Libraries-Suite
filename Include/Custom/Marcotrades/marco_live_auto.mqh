@@ -1,4 +1,4 @@
-﻿//+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
 //|                                             marco_live_auto.mqh  |
 //|                 SMC Dual-Timeframe LB & Inducement LIVE TRADER   |
 //|                 Strict Session Sourcing (00:00 - 23:59)          |
@@ -16,20 +16,29 @@
 #include <Trade\PositionInfo.mqh>
 #include <Arrays\ArrayString.mqh>
 #include <Custom\Marcotrades\history_context.mqh>
+#include <Custom\Marcotrades\calculation_pool.mqh>
 #include <Custom\Marcotrades\lb_entry_clusters_live.mqh>
 #include <Custom\Marcotrades\risk_capital.mqh>
 #include <Custom\Marcotrades\trade_rejection.mqh>
 #include <Custom\Marcotrades\m1_ind_entry.mqh>
+#include <Custom\Marcotrades\opposing_lb_entry.mqh>
 #include <Custom\Marcotrades\pivot_entry.mqh>
 #include <Custom\Marcotrades\lb_tf_preference.mqh>
 #include <Custom\Marcotrades\broker_execution.mqh>
 #include <Custom\Marcotrades\structure_exit.mqh>
 #include <Custom\Marcotrades\opposing_sequence.mqh>
 #include <Custom\Marcotrades\opposing_entry_wait.mqh>
+#include <Custom\Marcotrades\nearby_ind_wait.mqh>
+#include <Custom\Marcotrades\lb_stack.mqh>
 #include <Custom\Marcotrades\raw_exit_context.mqh>
+#include <Custom\Marcotrades\momentum_context.mqh>
 #include <Custom\Marcotrades\lb_extension.mqh>
 #include <Custom\Marcotrades\symbol_units.mqh>
+#include <Custom\Marcotrades\sl_buffer.mqh>
+#include <Custom\Marcotrades\tp_vicinity.mqh>
 #include <Custom\Marcotrades\staged_tp_live.mqh>
+#include <Custom\Marcotrades\qualified_reversal.mqh>
+#include <Custom\Marcotrades\recovery_client.mqh>
 #include <Custom\Marcotrades\liquidity_blocks.mqh>
 #include <Custom\Marcotrades\Inducements.mqh>
 #include <Custom\ZigZag\ZigZag.mqh>
@@ -71,6 +80,7 @@ private:
    string entryPolicyIds[];
    datetime entryPolicyTimes[];
    bool applyEntryPolicyToPreventionExits;
+   ENUM_TIMEFRAMES frame;
 
    int KnownIndex(string id)
      {
@@ -103,8 +113,7 @@ private:
         }
       if(entryPolicyTimes[index]<=0)
         {
-         datetime structureTime=lbs.EntryTriggerStructureTime(lb.isBullish,lb.triggerType,
-                                      lb.sweepLineTime,ind,ms,cutoff);
+         datetime structureTime=lbs.QualificationTime(lb,ms,cutoff);
          if(structureTime>0)
             entryPolicyTimes[index]=available;
         }
@@ -115,8 +124,10 @@ public:
    CTradeRejectionHistory rejectionHistory;
    CTradeRejectionHistory rawExitHistory;
    CMarcoIndEntryFilter indEntry;
+   CMarcoOpposingLBEntryFilter opposingLBEntry;
    CMarcoM1LBContext()
      {
+      frame=PERIOD_M1;
       ms = new CMarketStructure();
       ms.Init(false, false, PERIOD_M1);
       ds = new CDemandSupplyLogic();
@@ -144,8 +155,10 @@ public:
    void Init(bool sweeps, bool postInd, int minTouches, double proximity,
              bool strictOrigin, bool mergeClusters, double tolerance, bool expandBounds,
              bool checkDS, bool checkOB, bool checkSP, bool checkFZ, bool checkBB, double symbolPoint,
-             bool applyEntryPolicy=false)
+             bool applyEntryPolicy=false, ENUM_TIMEFRAMES entryFrame=PERIOD_M1)
      {
+      frame=entryFrame;
+      ms.Init(false,false,frame);
       applyEntryPolicyToPreventionExits=applyEntryPolicy;
       ind.Init(minTouches, proximity, checkDS, checkOB, checkSP, checkFZ, checkBB,
                strictOrigin, mergeClusters, tolerance, expandBounds);
@@ -181,7 +194,8 @@ public:
       bb.UpdateMitigation(high, low, barTime);
       ind.Process(i, times, opens, highs, lows, closes, zz, ms, ds, sp, ob, fz, bb, pipSize);
       lbs.Process(i, times, highs, lows, ms, sp, ind, zz);
-      datetime available = barTime + PeriodSeconds(PERIOD_M1);
+      datetime available = barTime + PeriodSeconds(frame);
+      opposingLBEntry.Capture(lbs,ms,available,low,high);
       indEntry.Begin(low,high);
       for(int z=0;z<ind.m_zones.Total();z++)
         {
@@ -208,26 +222,26 @@ public:
             rejectionHistory.Zone(source.id,source.isBullish,source.zoneLow,source.zoneHigh,source.createdTime,
                                   source.mitigationTime,source.causalChochTime,available,true);
         }
-      for(int b = 0; b < lbs.m_liquidity_blocks.Total(); b++)
+      for(int b = 0; b < lbs.m_candidates.Total(); b++)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)lbs.m_liquidity_blocks.At(b);
+         CLiquidityBlock* lb = (CLiquidityBlock*)lbs.m_candidates.At(b);
          if(lb != NULL && EntryPolicyReady(lb,barTime,available))
             rejectionHistory.Zone(lb.id, lb.isBullish, lb.zoneLow, lb.zoneHigh, lb.createdTime,
                                   lb.mitigationTime, lb.causalChochTime, available);
         }
       rejectionHistory.EndZones(available);
-      CMarcoRawExitHistory::Capture(ms,lbs,available,rawExitHistory);
+      CMarcoRawExitHistory::Capture(ms,lbs,available,rawExitHistory,ind);
       // A zone's origin can predate its confirmation. Never backdate its availability.
-      for(int b = 0; b < lbs.m_liquidity_blocks.Total(); b++)
+      for(int b = 0; b < lbs.m_candidates.Total(); b++)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)lbs.m_liquidity_blocks.At(b);
+         CLiquidityBlock* lb = (CLiquidityBlock*)lbs.m_candidates.At(b);
          if(lb == NULL || KnownIndex(lb.id) >= 0)
             continue;
          int n = ArraySize(knownIds);
          ArrayResize(knownIds, n + 1);
          ArrayResize(availableTimes, n + 1);
          knownIds[n] = lb.id;
-         availableTimes[n] = barTime + PeriodSeconds(PERIOD_M1);
+         availableTimes[n] = barTime + PeriodSeconds(frame);
         }
      }
 
@@ -235,9 +249,9 @@ public:
                            datetime now, double buffer, string &opposingId)
      {
       opposingId = "";
-      for(int b = 0; b < lbs.m_liquidity_blocks.Total(); b++)
+      for(int b = 0; b < lbs.m_candidates.Total(); b++)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)lbs.m_liquidity_blocks.At(b);
+         CLiquidityBlock* lb = (CLiquidityBlock*)lbs.m_candidates.At(b);
          if(lb == NULL || lb.isBullish == candidateIsBull)
             continue;
          int known = KnownIndex(lb.id);
@@ -249,7 +263,7 @@ public:
             continue;
          // Match the existing origin rule, using M1 for the mitigation candle.
          if(CTradeRejection::OriginInside(originTime, originPrice, lb.createdTime, lb.mitigationTime,
-                                           PeriodSeconds(PERIOD_M1), lb.zoneLow, lb.zoneHigh, buffer))
+                                           PeriodSeconds(frame), lb.zoneLow, lb.zoneHigh, buffer))
            {
             opposingId = lb.id;
             return true;
@@ -275,6 +289,24 @@ enum ENUM_TP_PRIORITY
 enum ENUM_MARCO_ENTRY_TF
   {
    ENTRY_TF_M1 = 1, // M1
+   ENTRY_TF_M2 = PERIOD_M2,
+   ENTRY_TF_M3 = PERIOD_M3,
+   ENTRY_TF_M4 = PERIOD_M4,
+   ENTRY_TF_M5 = PERIOD_M5,
+   ENTRY_TF_M6 = PERIOD_M6,
+   ENTRY_TF_M10 = PERIOD_M10,
+   ENTRY_TF_M12 = PERIOD_M12,
+   ENTRY_TF_M15 = PERIOD_M15,
+   ENTRY_TF_M20 = PERIOD_M20,
+   ENTRY_TF_M30 = PERIOD_M30,
+   ENTRY_TF_H1 = PERIOD_H1,
+   ENTRY_TF_H2 = PERIOD_H2,
+   ENTRY_TF_H3 = PERIOD_H3,
+   ENTRY_TF_H4 = PERIOD_H4,
+   ENTRY_TF_H6 = PERIOD_H6,
+   ENTRY_TF_H8 = PERIOD_H8,
+   ENTRY_TF_H12 = PERIOD_H12,
+   ENTRY_TF_D1 = PERIOD_D1,
    ENTRY_TF_LB = 0  // LB TF
   };
 #endif
@@ -366,9 +398,14 @@ struct SLiveHTFLB
    datetime          firstTouchTime;
    datetime          m1TouchTime;
    SMarcoIndWait     indWait;
+   SMarcoOpposingLBWait opposingLBWait;
    SMarcoPivotEntry  pivotEntry;
    SMarcoPivotWatch  pivotWatch;
    SMarcoOpposingEntryWait opposingWait;
+   string            stackWaitId;
+   datetime          stackBlockedThrough;
+   datetime          setupTouchTime; // First sequence-valid touch, as known at observation time.
+   datetime          setupTouchSampleTime; // Actual accepted contact sample, not its later availability.
    datetime          rejectionTouchTime;
    datetime          rejectionHTFTouchTime;
    datetime          m1PivotTime;
@@ -376,6 +413,7 @@ struct SLiveHTFLB
    datetime          m1ConfirmTime;
    datetime          sweepLineTime;
    datetime          inducementOriginTime;
+   datetime          causalChochTime; // Exact IND-LB origin event for the entry-only continuation gate.
    int               touchCount;
    bool              isMitigated;
    datetime          mitigationTime;
@@ -388,6 +426,8 @@ struct SLiveHTFLB
 class CMarcoLiveAutoInstance
   {
 public:
+   ENUM_TIMEFRAMES EntryFrame() { return m_entryTF==ENTRY_TF_LB ? m_tradeTF : (ENUM_TIMEFRAMES)m_entryTF; }
+
    string            m_symbol;
    ENUM_TIMEFRAMES   m_tradeTF;
    ENUM_TIMEFRAMES   m_tpTF;
@@ -395,8 +435,10 @@ public:
    ZigZag*           zzEntry;
    CMarcoM1LBContext* m1LBContext;
    CMarcoIndEntryFilter m_setupIndEntry;
+   CMarcoOpposingLBEntryFilter m_setupOpposingLBEntry;
    CTradeRejectionHistory m_htfRejection;
    CTradeRejectionHistory m_htfRawExit;
+   CMarcoMomentumContexts m_momentumContexts;
    int               m_entryBarCount;
    datetime          m_last_entry_bar;
    double m_last_entry_close;
@@ -408,6 +450,7 @@ public:
    ulong             m_magic;
    bool              m_riskyMode;
    bool              m_applyEntryPolicyToPreventionExits;
+   bool              m_applySameRuleOnBothTypeOfLBs;
    bool              m_requireZZConfirmation;
    bool              m_useFallbackTP;
    double            m_fallbackRR;
@@ -513,6 +556,7 @@ public:
 
       m_riskyMode              = false;
       m_applyEntryPolicyToPreventionExits = false;
+      m_applySameRuleOnBothTypeOfLBs = false;
       m_requireZZConfirmation  = true;
       m_useFallbackTP          = true;
       m_fallbackRR             = 1.0;
@@ -772,10 +816,10 @@ public:
       string opposingId="";
       ENUM_TIMEFRAMES sourceTF=m_tradeTF;
       bool blocked=m_htfRejection.IncomingLeg(candidateIsBull,prevTime,prevPrice,now,m_tradeTF,buffer,opposingId);
-      if(!blocked && m1LBContext!=NULL && m_tradeTF!=PERIOD_M1)
+      if(!blocked && m1LBContext!=NULL && m_tradeTF!=EntryFrame())
         {
-         sourceTF=PERIOD_M1;
-         blocked=m1LBContext.rejectionHistory.IncomingLeg(candidateIsBull,prevTime,prevPrice,now,PERIOD_M1,buffer,opposingId);
+         sourceTF=EntryFrame();
+         blocked=m1LBContext.rejectionHistory.IncomingLeg(candidateIsBull,prevTime,prevPrice,now,EntryFrame(),buffer,opposingId);
         }
       if(blocked)
         {
@@ -848,7 +892,9 @@ public:
      {
       m_htfRejection.Reset();
       m_setupIndEntry.Clear();
+      m_setupOpposingLBEntry.Clear();
       m_htfRawExit.Reset();
+      m_momentumContexts.Clear();
       if(CheckPointer(m1LBContext) == POINTER_DYNAMIC)
          delete m1LBContext;
       if(CheckPointer(zzEntry) == POINTER_DYNAMIC)
@@ -869,35 +915,35 @@ public:
      {
       if(zzEntry == NULL || barTime <= m_last_entry_bar || GetPipSize(m_symbol) <= 0.0)
          return;
-      if(m_applyEntryPolicyToPreventionExits)
-         for(int k=0;k<m_htf_lb_count;k++) ObserveOpposingEntryBar(k,barTime,open,high,low,close);
+      EnsureMomentumContexts(barTime+PeriodSeconds(EntryFrame()));
+      for(int k=0;k<m_htf_lb_count;k++) ObserveOpposingEntryBar(k,barTime,open,high,low,close);
       zzEntry.update(high, low, barTime, volume, m_entryBarCount++, true, false);
       if(m1LBContext != NULL)
          m1LBContext.Update(barTime, open, high, low, close, zzEntry, GetPipSize(m_symbol));
-      CaptureM1PivotConfirmations(zzEntry, barTime + PeriodSeconds(PERIOD_M1));
+      CaptureM1PivotConfirmations(zzEntry, barTime + PeriodSeconds(EntryFrame()));
       m_last_entry_bar = barTime; m_last_entry_close=close;
       if(m_applyEntryPolicyToPreventionExits)
          for(int k=0;k<m_htf_lb_count;k++)
-            ObserveOpposingEntry(k,barTime+60,close,close,barTime+60,PERIOD_M1);
+            ObserveOpposingEntry(k,barTime+PeriodSeconds(EntryFrame()),close,close,barTime+PeriodSeconds(EntryFrame()),EntryFrame());
       if(CMarcoPivotEntry::Enabled())
          for(int k=0;k<m_htf_lb_count;k++)
            {
             if(m_htf_lbs[k].opposingWait.required || ObservePivotEntryRange(k,barTime,low,high)) continue;
             datetime pivot=0,confirmed=0; double price=0;
-            if(m_entryTF==ENTRY_TF_M1 && m_htf_lbs[k].m1TouchTime>0)
-               GetLatestEntryPivot(k,barTime+PeriodSeconds(PERIOD_M1),zzEntry,true,pivot,price,confirmed);
+            if(m_entryTF != ENTRY_TF_LB && m_htf_lbs[k].m1TouchTime>0)
+               GetLatestEntryPivot(k,barTime+PeriodSeconds(EntryFrame()),zzEntry,true,pivot,price,confirmed);
            }
       if(m1LBContext != NULL)
-         AuditChochTouches(barTime, low, high, barTime + PeriodSeconds(PERIOD_M1), zzEntry,
-                          PERIOD_M1, m1LBContext.rejectionHistory);
+         AuditChochTouches(barTime, low, high, barTime + PeriodSeconds(EntryFrame()), zzEntry,
+                          EntryFrame(), m1LBContext.rejectionHistory);
       // Latch the first eligible pivot before a later catch-up candle can replace it.
       for(int k = 0; k < m_htf_lb_count; k++)
         {
          if(m_htf_lbs[k].entryTriggerTime <= 0)
             continue;
-         if(CheckIndWaitBoundary(k,barTime+PeriodSeconds(PERIOD_M1),low,high)) continue;
-         if(m_entryTF != ENTRY_TF_M1) continue;
-         if(CTradeRejection::Used(m_htf_lbs[k].touchCount, m_htf_lbs[k].isMitigated) ||
+         if(CheckIndWaitBoundary(k,barTime+PeriodSeconds(EntryFrame()),low,high)) continue;
+         if(m_entryTF == ENTRY_TF_LB) continue;
+         if(EntryUnavailable(k) ||
             barTime < m_htf_lbs[k].entryTriggerTime + PeriodSeconds(m_tradeTF))
             continue;
          // Match the simulator's closed-M1 range checks. A scan of the current
@@ -914,23 +960,21 @@ public:
             continue;
          datetime pivotTime = 0, confirmTime = 0;
          double pivotPrice = 0.0;
-         GetM1EntryPivot(k, barTime + PeriodSeconds(PERIOD_M1), pivotTime, pivotPrice, confirmTime);
+         GetM1EntryPivot(k, barTime + PeriodSeconds(EntryFrame()), pivotTime, pivotPrice, confirmTime);
         }
      }
 
    void              ArmM1Entry(int k, datetime sampleTime, double sampleLow, double sampleHigh)
      {
-      if(m_entryTF != ENTRY_TF_M1 || m_htf_lbs[k].m1TouchTime != 0 ||
+      if(m_entryTF == ENTRY_TF_LB || m_htf_lbs[k].m1TouchTime != 0 ||
          m_htf_lbs[k].entryTriggerTime <= 0 ||
-         CTradeRejection::Used(m_htf_lbs[k].touchCount, m_htf_lbs[k].isMitigated) ||
+         EntryUnavailable(k) ||
          sampleTime < m_htf_lbs[k].entryTriggerTime + PeriodSeconds(m_tradeTF))
          return;
-      double pip = GetPipSize(m_symbol); // Exactly one pip, independent of the SL buffer.
-      int digits = (int)SymbolInfoInteger(m_symbol, SYMBOL_DIGITS);
-      bool near = CTradeRejection::NearEntry(m_htf_lbs[k].isBullish, sampleLow, sampleHigh,
-                            m_htf_lbs[k].zoneLow, m_htf_lbs[k].zoneHigh, pip, digits);
-      if(!near)
-         return;
+      ObserveSetupTouch(k,sampleTime,sampleLow,sampleHigh,sampleTime);
+      if(!SetupTouched(k,sampleTime) ||
+         sampleTime/PeriodSeconds(EntryFrame())<m_htf_lbs[k].setupTouchSampleTime/PeriodSeconds(EntryFrame())) return;
+      if(!CTradeRejection::Intersects(sampleLow,sampleHigh,m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh)) return;
       m_htf_lbs[k].m1TouchTime = sampleTime;
       PrintFormat("[M1 ARMED] %s %s LB=%s touch=%s zone=[%.8f, %.8f]",
                   m_symbol, EnumToString(m_tradeTF), m_htf_lbs[k].id, TimeToString(sampleTime, TIME_DATE|TIME_SECONDS),
@@ -955,9 +999,9 @@ public:
             history.Zone(source.id,source.isBullish,source.zoneLow,source.zoneHigh,source.createdTime,
                          source.mitigationTime,source.causalChochTime,available,true);
         }
-      for(int b = 0; b < lbs.m_liquidity_blocks.Total(); b++)
+      for(int b = 0; b < lbs.m_candidates.Total(); b++)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)lbs.m_liquidity_blocks.At(b);
+         CLiquidityBlock* lb = (CLiquidityBlock*)lbs.m_candidates.At(b);
          int cached=(lb==NULL ? -1 : FindCachedLB(lb.id));
          if(lb != NULL && (!m_applyEntryPolicyToPreventionExits ||
                            (cached>=0 && m_htf_lbs[cached].entryTriggerTime>0 && m_htf_lbs[cached].sourceActive)))
@@ -965,77 +1009,347 @@ public:
                          lb.mitigationTime, lb.causalChochTime, available);
         }
       history.EndZones(available);
-      CMarcoRawExitHistory::Capture(ms,lbs,available,m_htfRawExit);
+      CMarcoRawExitHistory::Capture(ms,lbs,available,m_htfRawExit,inducements);
+     }
+
+   // Keep the two existing priorities; then inspect intermediate TFs high to low.
+   // Cursor slots stay in ascending context order, independent of scan priority.
+   CTradeRejectionHistory *OpposingExitHistory(int pass,bool preferM1,int &slot,ENUM_TIMEFRAMES &tf)
+     {
+      if(pass<2)
+        {
+         bool m1=(pass==0 ? preferM1 : !preferM1);
+         slot=m1 ? 1 : 0; tf=m1 ? EntryFrame() : m_tradeTF;
+         if(m1) return m1LBContext==NULL || m_tradeTF==EntryFrame() ? NULL : GetPointer(m1LBContext.rawExitHistory);
+         return GetPointer(m_htfRawExit);
+        }
+      int index=m_momentumContexts.Count()-1-(pass-2);
+      CMarcoMomentumContext *context=m_momentumContexts.At(index);
+      if(context==NULL) return NULL;
+      slot=2+index; tf=context.tf;
+      return slot<MARCO_OPPOSING_TF_SLOTS ? GetPointer(context.history) : NULL;
      }
 
    SMarcoSequenceSignal ObserveOpposingSequence(SMarcoTPPlan &plan, datetime opened, datetime now, double price)
      {
       SMarcoSequenceSignal signal; ZeroMemory(signal);
-      if(m1LBContext!=NULL && CMarcoOpposingEntryWait::FailedEntry(m1LBContext.rawExitHistory,plan,opened,now,price,signal))
+      if(FailedMomentumEntry(plan,opened,now,price,signal))
         {
          PrintFormat("[ENTRY CHOCH FAILED] entry_event=%s reversal=%s region=SL close=100%%",
                      TimeToString(plan.reversalEntryEvent,TIME_DATE|TIME_SECONDS),TimeToString(signal.eventTime,TIME_DATE|TIME_SECONDS));
          return signal;
         }
-      bool preferM1=m_entryTF==ENTRY_TF_M1;
-      // A full pre-entry continuation on either TF takes precedence over
-      // starting an ordinary post-entry partial on the other TF in this cycle.
+      bool preferM1=m_entryTF != ENTRY_TF_LB;
+      // Full pre-entry continuations on ANY monitored TF precede ordinary partials.
+      int passes=2+m_momentumContexts.Count();
       if(plan.sequence.step==0 && !plan.sequence.pending)
-         for(int pass=0;pass<2;pass++)
+         for(int pass=0;pass<passes;pass++)
            {
-            bool m1=(pass==0 ? preferM1 : !preferM1);
-            if(m1)
-              {
-               if(m1LBContext==NULL || m_tradeTF==PERIOD_M1) continue;
-               if(CMarcoOpposingSequence::PreEntryContinuation(m1LBContext.rawExitHistory,1,PERIOD_M1,
-                     plan.direction,plan.entry,price,opened,now,plan.sequence,signal)) return signal;
-              }
-            else if(CMarcoOpposingSequence::PreEntryContinuation(m_htfRawExit,0,m_tradeTF,
-                     plan.direction,plan.entry,price,opened,now,plan.sequence,signal)) return signal;
+            int slot=0; ENUM_TIMEFRAMES tf=PERIOD_CURRENT;
+            CTradeRejectionHistory *history=OpposingExitHistory(pass,preferM1,slot,tf);
+            if(history==NULL) continue;
+            if(CMarcoOpposingSequence::PreEntryContinuation(history,slot,tf,
+                  plan.direction,plan.entry,price,opened,now,plan.sequence,signal)) return signal;
            }
-      for(int pass=0;pass<2;pass++)
+      for(int pass=0;pass<passes;pass++)
         {
-         bool m1=(pass==0 ? preferM1 : !preferM1);
-         if(m1)
-           {
-            if(m1LBContext==NULL || m_tradeTF==PERIOD_M1) continue;
-            signal=CMarcoOpposingSequence::Advance(m1LBContext.rawExitHistory,plan.sequence,1,PERIOD_M1,
-                                                  plan.direction,plan.entry,price,opened,now,false);
-           }
-         else signal=CMarcoOpposingSequence::Advance(m_htfRawExit,plan.sequence,0,m_tradeTF,
-                                                     plan.direction,plan.entry,price,opened,now,false);
+         int slot=0; ENUM_TIMEFRAMES tf=PERIOD_CURRENT;
+         CTradeRejectionHistory *history=OpposingExitHistory(pass,preferM1,slot,tf);
+         if(history==NULL) continue;
+         signal=CMarcoOpposingSequence::Advance(history,plan.sequence,slot,tf,
+                                               plan.direction,plan.entry,price,opened,now,false);
          if(signal.step>0 || plan.sequence.step>=2) break;
         }
       return signal;
      }
 
+   // BR: low -> high -> low. BL: high -> low -> high, on the setup TF.
+   // The qualifying candle may supply pivot one. All three must already be
+   // confirmed when the touch candle opens; its own pivot cannot count.
+   bool SetupTouchSequenceReady(int k,datetime sampleTime)
+     {
+      int seconds=PeriodSeconds(m_tradeTF);
+      if(seconds<=0 || m_htf_lbs[k].entryTriggerTime<=0) return false;
+      datetime touchBar=sampleTime-sampleTime%seconds;
+      int matched=0; datetime last=0;
+      for(int p=0;p<ArraySize(m_pivotConfirmations);p++)
+        {
+         datetime at=m_pivotConfirmations[p].pivotTime;
+         datetime available=m_pivotConfirmations[p].availableTime;
+         if(at<m_htf_lbs[k].entryTriggerTime || at>=touchBar || at<=last ||
+            available<=0 || available>touchBar) continue;
+         bool wantHigh=(matched==1 ? !m_htf_lbs[k].isBullish : m_htf_lbs[k].isBullish);
+         if(m_pivotConfirmations[p].isHigh!=wantHigh) continue;
+         last=at;
+         if(++matched==3) return true;
+        }
+      return false;
+     }
+
+   datetime SetupTouchPivotCutoff(int k)
+     {
+      // Exclude pivots from ignored contacts, but allow the accepted touch
+      // candle to form the subsequent entry pivot under the existing rules.
+      int seconds=PeriodSeconds(m_tradeTF);
+      datetime sample=m_htf_lbs[k].setupTouchSampleTime;
+      if(seconds<=0 || sample<=0) return m_htf_lbs[k].entryTriggerTime;
+      return (datetime)MathMax(m_htf_lbs[k].entryTriggerTime,sample-sample%seconds-1);
+     }
+
+   int OutermostLB(int k,datetime now)
+     {
+      if(!CMarcoLBStack::enabled) return k;
+      int current=k;
+      double pip=GetPipSize(m_symbol),spread=EntryFilterSpread();
+      for(int hop=0;hop<m_htf_lb_count;hop++)
+        {
+         int next=-1; double nearest=DBL_MAX;
+         for(int j=0;j<m_htf_lb_count;j++)
+           {
+            if(j==current || m_htf_lbs[j].isBullish!=m_htf_lbs[k].isBullish ||
+               !m_htf_lbs[j].sourceActive || m_htf_lbs[j].isMitigated || m_htf_lbs[j].touchCount>0 ||
+               m_htf_lbs[j].entryTriggerTime<=0 ||
+               m_htf_lbs[j].entryTriggerTime+PeriodSeconds(m_tradeTF)>now) continue;
+            double gap=0;
+            if(!CMarcoLBStack::Next(m_htf_lbs[k].isBullish,m_htf_lbs[current].zoneLow,m_htf_lbs[current].zoneHigh,
+                                    m_htf_lbs[j].zoneLow,m_htf_lbs[j].zoneHigh,m_slBufferPips,pip,gap,spread)) continue;
+            // Visit the nearest outward boundary first, so chained neighbours
+            // remain discoverable independently of registry order.
+            double step=MathAbs((m_htf_lbs[k].isBullish ? m_htf_lbs[current].zoneLow-m_htf_lbs[j].zoneLow :
+                                                       m_htf_lbs[j].zoneHigh-m_htf_lbs[current].zoneHigh));
+            if(step<nearest) { nearest=step; next=j; }
+           }
+         if(next<0) break;
+         current=next;
+        }
+      return current;
+     }
+
+   bool StackTouchAllowed(int k,datetime sampleTime,datetime now)
+     {
+      if(!CMarcoLBStack::enabled) return true;
+      int last=OutermostLB(k,now);
+      if(last!=k)
+        {
+         if(m_htf_lbs[k].stackWaitId!=m_htf_lbs[last].id)
+            PrintFormat("[LB STACK WAIT] %s setup=%s LB=%s side=%s outermost=%s bounds=[%.8f, %.8f]; waiting for outermost LB's own valid touch and entry conditions.",
+                        m_symbol,EnumToString(m_tradeTF),m_htf_lbs[k].id,m_htf_lbs[k].isBullish ? "BUY" : "SELL",
+                        m_htf_lbs[last].id,m_htf_lbs[last].zoneLow,m_htf_lbs[last].zoneHigh);
+         m_htf_lbs[k].stackWaitId=m_htf_lbs[last].id;
+         m_htf_lbs[k].stackBlockedThrough=MathMax(m_htf_lbs[k].stackBlockedThrough,now);
+         // Cancel only the pending attempt, never consume the LB/cluster.
+         m_htf_lbs[k].setupTouchTime=0; m_htf_lbs[k].setupTouchSampleTime=0;
+         m_htf_lbs[k].firstTouchTime=0; m_htf_lbs[k].m1TouchTime=0;
+         m_htf_lbs[k].rejectionTouchTime=0; m_htf_lbs[k].rejectionHTFTouchTime=0;
+         m_htf_lbs[k].m1PivotTime=0; m_htf_lbs[k].m1PivotPrice=0; m_htf_lbs[k].m1ConfirmTime=0;
+         ZeroMemory(m_htf_lbs[k].opposingWait); ZeroMemory(m_htf_lbs[k].pivotEntry); ZeroMemory(m_htf_lbs[k].pivotWatch);
+         CMarcoIndEntryFilter::Reset(m_htf_lbs[k].indWait);
+         CMarcoOpposingLBEntryFilter::Reset(m_htf_lbs[k].opposingLBWait);
+         return false;
+        }
+      m_htf_lbs[k].stackWaitId="";
+      return sampleTime>=m_htf_lbs[k].stackBlockedThrough;
+     }
+
+   bool SetupTouched(int k,datetime now)
+     {
+      return StackTouchAllowed(k,now,now) && m_htf_lbs[k].setupTouchTime>0 && m_htf_lbs[k].setupTouchTime<=now;
+     }
+
+   void ObserveSetupTouch(int k,datetime sampleTime,double low,double high,datetime knownAt)
+     {
+      if((!m_htf_lbs[k].sourceActive && !NearbyPending(k)) || m_htf_lbs[k].entryTriggerTime<=0 ||
+         EntryUnavailable(k) ||
+         sampleTime<m_htf_lbs[k].entryTriggerTime+PeriodSeconds(m_tradeTF) ||
+         knownAt<sampleTime || !CTradeRejection::Intersects(low,high,m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh)) return;
+      if(!StackTouchAllowed(k,sampleTime,knownAt)) return;
+      if(m_htf_lbs[k].setupTouchTime>0 && m_htf_lbs[k].setupTouchTime<=knownAt) return;
+      if(!SetupTouchSequenceReady(k,sampleTime)) return;
+      m_htf_lbs[k].setupTouchTime=knownAt;
+      m_htf_lbs[k].setupTouchSampleTime=sampleTime;
+      ObserveNearbyInd(k,knownAt);
+      PrintFormat("[SETUP LB TOUCH] %s %s LB=%s touch=%s known=%s zone=[%.8f, %.8f]",
+                  m_symbol,EnumToString(m_tradeTF),m_htf_lbs[k].id,
+                  TimeToString(sampleTime,TIME_DATE|TIME_SECONDS),TimeToString(knownAt,TIME_DATE|TIME_SECONDS),
+                  m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh);
+     }
+
    void ObserveRejectionTouch(int k, datetime sampleBar, double low, double high, datetime knownAt, ENUM_TIMEFRAMES tf)
      {
-      if(CTradeRejection::Used(m_htf_lbs[k].touchCount, m_htf_lbs[k].isMitigated) ||
+      if(EntryUnavailable(k) ||
          sampleBar < m_htf_lbs[k].confirmedTime + PeriodSeconds(m_tradeTF)) return;
       if(!CTradeRejection::Intersects(low, high, m_htf_lbs[k].zoneLow, m_htf_lbs[k].zoneHigh)) return;
+      ObserveSetupTouch(k,sampleBar,low,high,knownAt);
+      if(!SetupTouched(k,knownAt) || sampleBar<=SetupTouchPivotCutoff(k)) return;
       // Independent clocks prevent an HTF catch-up bar from hiding earlier M1 touches.
-      if(tf == PERIOD_M1)
+      if(tf == EntryFrame())
          m_htf_lbs[k].rejectionTouchTime = MathMax(m_htf_lbs[k].rejectionTouchTime, knownAt);
       else
          m_htf_lbs[k].rejectionHTFTouchTime = MathMax(m_htf_lbs[k].rejectionHTFTouchTime, knownAt);
      }
 
+
+   bool NearbyPending(int k)
+     { return CMarcoNearbyIndWait::Pending(m_htf_lbs[k].opposingWait,m_htf_lbs[k].touchCount); }
+
+   bool EntryUnavailable(int k)
+     {
+      return m_htf_lbs[k].touchCount>0 || m_htf_lbs[k].opposingWait.nearbyFailed ||
+             (m_htf_lbs[k].isMitigated && !NearbyPending(k));
+     }
+
+   bool ObserveNearbyInd(int k,datetime now)
+     {
+      if(!m_applyEntryPolicyToPreventionExits || !SetupTouched(k,now)) return true;
+      SMarcoOpposingEntryWait state=m_htf_lbs[k].opposingWait;
+      state.entryFrame=(int)EntryFrame();
+      if(state.nearbyFailed || state.nearbyMitigated>0 || (state.nearbyChecked && !state.nearbyArmed)) return true;
+      datetime closedThrough=now-now%PeriodSeconds(EntryFrame());
+      if(state.nearbyChecked && state.nearbyCheckedBar==closedThrough) return true;
+      if(!EnsureMomentumContexts(now) || m1LBContext==NULL) return false;
+      if(!state.nearbyArmed && (!m_htf_lbs[k].sourceActive ||
+         CTradeRejection::Used(m_htf_lbs[k].touchCount,m_htf_lbs[k].isMitigated))) return true;
+      bool bull=m_htf_lbs[k].isBullish;
+      datetime touch=state.nearbyArmed ? state.nearbyTouch : m_htf_lbs[k].setupTouchSampleTime;
+      double boundary=state.nearbyArmed ? state.nearbyBoundary : (bull ? m_htf_lbs[k].zoneLow : m_htf_lbs[k].zoneHigh);
+      double distance=state.nearbyDistance;
+      if(!state.nearbyArmed && !CMarcoSLBuffer::Distance(m_slBufferPips,GetPipSize(m_symbol),boundary,distance)) return false;
+      int matches=0,pending=0; datetime mitigated=0;
+      m1LBContext.rawExitHistory.NearbyIndStatus(bull,boundary,distance,touch,now,matches,pending,mitigated);
+      if(m_tradeTF!=EntryFrame())
+         m_htfRawExit.NearbyIndStatus(bull,boundary,distance,touch,now,matches,pending,mitigated);
+      for(int i=0;i<m_momentumContexts.Count();i++)
+        {
+         CMarcoMomentumContext *context=m_momentumContexts.At(i);
+         context.history.NearbyIndStatus(bull,boundary,distance,touch,now,matches,pending,mitigated);
+        }
+      state.nearbyChecked=true; state.nearbyCheckedBar=closedThrough;
+      if(CMarcoNearbyIndWait::Arm(state,touch,boundary,distance,matches))
+        {
+         state.since=touch;
+         PrintFormat("[NEARBY LIKE IND WAIT] %s setup=%s LB=%s side=%s touch=%s boundary=%.8f distance=%.8f matching_IND=%d; mitigation then two adjacent entry-TF structures; original LB mitigation permitted for this attempt only.",
+                     m_symbol,EnumToString(m_tradeTF),m_htf_lbs[k].id,bull ? "BUY" : "SELL",
+                     TimeToString(touch,TIME_DATE|TIME_SECONDS),boundary,distance,matches);
+        }
+      if(state.nearbyArmed && matches>0 && pending==0 && mitigated>touch)
+        {
+         state.nearbyMitigated=mitigated; state.since=mitigated;
+         state.momentumTouch=mitigated;
+         ZeroMemory(state.momentumFirst); state.momentumConfirmTime=0; state.momentumConfirmAvailable=0;
+         // Add any stronger opposing formation that developed during mitigation;
+         // do not erase the stronger requirement already frozen at the touch.
+         CMarcoOpposingEntryWait::ConsiderMomentum(state,m1LBContext.rawExitHistory,m1LBContext.rawExitHistory,EntryFrame(),bull);
+         CMarcoOpposingEntryWait::ConsiderMomentum(state,m_htfRawExit,m1LBContext.rawExitHistory,m_tradeTF,bull);
+         for(int i=0;i<m_momentumContexts.Count();i++)
+           {
+            CMarcoMomentumContext *context=m_momentumContexts.At(i);
+            CMarcoOpposingEntryWait::ConsiderMomentum(state,context.history,m1LBContext.rawExitHistory,context.tf,bull);
+           }
+         PrintFormat("[NEARBY LIKE IND MITIGATED] %s setup=%s LB=%s available=%s; waiting for two adjacent like M1 structures.",
+                     m_symbol,EnumToString(m_tradeTF),m_htf_lbs[k].id,TimeToString(mitigated,TIME_DATE|TIME_SECONDS));
+        }
+      m_htf_lbs[k].opposingWait=state;
+      return true;
+     }
+
+   bool EnsureMomentumContexts(datetime now)
+     {
+      if(!m_applyEntryPolicyToPreventionExits) return true;
+      if(!m_momentumContexts.initialized)
+        {
+         if(!EnsureHistoryStart()) return false;
+         m_momentumContexts.Init(m_symbol,m_tradeTF,m_historyStart,GetSessionStartTime(),GetPipSize(m_symbol),
+            m_zzDev,m_zzDepth,m_priceDiff,m_trackSweepsAnywhere,m_trackPostIndCHoCH,m_minTouches,m_proxPips,
+            m_strictOrigin,m_mergeClustered,m_clusterTol,m_expandBounds,m_chkDS,m_chkOB,m_chkSP,m_chkFZ,m_chkBB,EntryFrame());
+        }
+      return m_momentumContexts.Advance(now);
+     }
+
+   CTradeRejectionHistory *MomentumHistory(ENUM_TIMEFRAMES tf)
+     {
+      if(tf==EntryFrame()) return m1LBContext==NULL ? NULL : GetPointer(m1LBContext.rawExitHistory);
+      if(tf==m_tradeTF) return GetPointer(m_htfRawExit);
+      CMarcoMomentumContext *context=m_momentumContexts.Find(tf);
+      return context==NULL ? NULL : GetPointer(context.history);
+     }
+
+   ZigZag *MomentumZigZag(const SMarcoOpposingEntryWait &state)
+     {
+      ENUM_TIMEFRAMES tf=CMarcoOpposingEntryWait::ConfirmationTF(state);
+      if(tf==EntryFrame()) return zzEntry;
+      if(tf==m_tradeTF) return zzHtf;
+      CMarcoMomentumContext *context=m_momentumContexts.Find(tf);
+      return context==NULL ? NULL : context.zz;
+     }
+
+   bool CaptureEntryMomentum(int k,datetime now)
+     {
+      if(!EnsureMomentumContexts(now) || m1LBContext==NULL) return false;
+      datetime touch=m_htf_lbs[k].setupTouchSampleTime;
+      SMarcoOpposingEntryWait state=m_htf_lbs[k].opposingWait;
+      state.entryFrame=(int)EntryFrame();
+      if(state.nearbyMitigated>0) return true;
+      if(touch<=0 || (state.momentumTouch>0 && state.momentumTouch<=touch)) return true;
+      CMarcoOpposingEntryWait::CaptureMomentum(state,m1LBContext.rawExitHistory,m_htfRawExit,m_tradeTF,
+                                             m_htf_lbs[k].isBullish,touch,EntryFrame());
+      for(int i=0;i<m_momentumContexts.Count();i++)
+        {
+         CMarcoMomentumContext *context=m_momentumContexts.At(i);
+         CMarcoOpposingEntryWait::ConsiderMomentum(state,context.history,m1LBContext.rawExitHistory,context.tf,m_htf_lbs[k].isBullish);
+        }
+      m_htf_lbs[k].opposingWait=state;
+      if(state.momentumCount>3)
+         PrintFormat("[MOMENTUM WAIT] %s setup=%s LB=%s touch=%s side=%s selected=%s linked_count=%d; first pro-position BOS/CHoCH on selected TF, then a later entry-TF BOS/CHoCH; SL=first protected low/high.",
+                     m_symbol,EnumToString(m_tradeTF),m_htf_lbs[k].id,TimeToString(touch,TIME_DATE|TIME_SECONDS),
+                     m_htf_lbs[k].isBullish ? "BUY" : "SELL",EnumToString((ENUM_TIMEFRAMES)state.momentumTF),state.momentumSelectedCount);
+      return true;
+     }
+
+   bool MomentumReady(SMarcoOpposingEntryWait &state,bool bull,datetime now,double low,double high,double buffer,SRejectionEvent &event)
+     {
+      ENUM_TIMEFRAMES tf=CMarcoOpposingEntryWait::ConfirmationTF(state);
+      CTradeRejectionHistory *history=MomentumHistory(tf);
+      if(history==NULL || m1LBContext==NULL) return false;
+      if(state.nearbyArmed) return CMarcoNearbyIndWait::Ready(state,m1LBContext.rawExitHistory,history,tf,bull,now,event);
+      return CMarcoOpposingEntryWait::Ready(state,m1LBContext.rawExitHistory,history,tf,bull,now,low,high,buffer,event);
+     }
+
+   bool FailedMomentumEntry(SMarcoTPPlan &plan,datetime opened,datetime now,double price,SMarcoSequenceSignal &signal)
+     {
+      ENUM_TIMEFRAMES tf=(ENUM_TIMEFRAMES)(plan.reversalEntryTF>0 ? plan.reversalEntryTF : (int)EntryFrame());
+      CTradeRejectionHistory *history=MomentumHistory(tf);
+      if(history==NULL) return false;
+      return CMarcoOpposingEntryWait::FailedEntry(history,plan,opened,now,price,signal,tf);
+     }
+
    void ObserveOpposingEntry(int k,datetime sampleBar,double low,double high,datetime now,ENUM_TIMEFRAMES tf)
      {
-      if(!m_applyEntryPolicyToPreventionExits || !m_htf_lbs[k].sourceActive ||
-         CTradeRejection::Used(m_htf_lbs[k].touchCount,m_htf_lbs[k].isMitigated) ||
+      ObserveSetupTouch(k,sampleBar,low,high,now);
+      if(!SetupTouched(k,now) || !ObserveNearbyInd(k,now)) return;
+      if(!m_applyEntryPolicyToPreventionExits || (!m_htf_lbs[k].sourceActive && !NearbyPending(k)) ||
+         EntryUnavailable(k) ||
          m_htf_lbs[k].entryTriggerTime<=0 ||
          sampleBar<m_htf_lbs[k].entryTriggerTime+PeriodSeconds(m_tradeTF)) return;
       double buffer=m_slBufferPips*GetPipSize(m_symbol);
+      if(!CaptureEntryMomentum(k,now)) return;
       SMarcoOpposingEntryWait state=m_htf_lbs[k].opposingWait;
+      state.entryFrame=(int)EntryFrame();
       if(state.waiting && now<state.since) return;
+      // Observe each closed entry-TF event even when a separate entry filter is still
+      // waiting. Preserve the first CHoCH pivot while its successor develops.
+      if(state.waiting && m1LBContext!=NULL)
+        {
+         SRejectionEvent pending;
+         MomentumReady(state,m_htf_lbs[k].isBullish,
+               now,m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh,buffer,pending);
+         m_htf_lbs[k].opposingWait=state;
+        }
       // A reversal may close beyond the band after its swing formed inside it.
       // Retain this wait while the setup is valid; Resolve checks that exact swing.
       if(state.waiting || !CTradeRejection::Intersects(low,high,m_htf_lbs[k].zoneLow-buffer,m_htf_lbs[k].zoneHigh+buffer)) return;
       bool armed=false;
-      if(tf==PERIOD_M1 && m1LBContext!=NULL)
-         armed=CMarcoOpposingEntryWait::Begin(state,m1LBContext.rawExitHistory,m_htf_lbs[k].isBullish,now,PERIOD_M1);
+      if(tf==EntryFrame() && m1LBContext!=NULL)
+         armed=CMarcoOpposingEntryWait::Begin(state,m1LBContext.rawExitHistory,m_htf_lbs[k].isBullish,now,EntryFrame());
       else if(tf==m_tradeTF)
          armed=CMarcoOpposingEntryWait::Begin(state,m_htfRawExit,m_htf_lbs[k].isBullish,now,m_tradeTF);
       if(!armed) return;
@@ -1047,15 +1361,16 @@ public:
                   state.sourceId,TimeToString(now,TIME_DATE|TIME_SECONDS),m_htf_lbs[k].isBullish ? "BL-CHoCH" : "BR-CHoCH");
      }
 
-   // Reconstruct a closed M1 candle using the simulator's existing OHLC path.
+   // Reconstruct a closed entry-TF candle using the simulator's existing OHLC path.
    // Consult pre-candle histories so a touch before its closing CHoCH is not lost.
    void ObserveOpposingEntryBar(int k,datetime barTime,double open,double high,double low,double close)
      {
-      if(!m_applyEntryPolicyToPreventionExits || m_htf_lbs[k].opposingWait.since>barTime) return;
+      if(m_htf_lbs[k].opposingWait.since>barTime) return;
       double prices[4]; prices[0]=open; prices[1]=close>=open ? low : high;
       prices[2]=close>=open ? high : low; prices[3]=close;
       double buffer=m_slBufferPips*GetPipSize(m_symbol);
-      double bottom=m_htf_lbs[k].zoneLow-buffer,top=m_htf_lbs[k].zoneHigh+buffer;
+      // Follow the actual boundary crossing before enabling entry rules.
+      double bottom=m_htf_lbs[k].zoneLow,top=m_htf_lbs[k].zoneHigh;
       for(int p=0;p<4;p++)
         {
          if(p>0 && (prices[p-1]<bottom || prices[p-1]>top) &&
@@ -1063,26 +1378,30 @@ public:
            {
             double crossing=prices[p-1]<bottom ? bottom : top;
             ObserveOpposingEntry(k,barTime,crossing,crossing,barTime,m_tradeTF);
-            ObserveOpposingEntry(k,barTime,crossing,crossing,barTime,PERIOD_M1);
+            ObserveOpposingEntry(k,barTime,crossing,crossing,barTime,EntryFrame());
            }
          ObserveOpposingEntry(k,barTime,prices[p],prices[p],barTime,m_tradeTF);
-         ObserveOpposingEntry(k,barTime,prices[p],prices[p],barTime,PERIOD_M1);
+         ObserveOpposingEntry(k,barTime,prices[p],prices[p],barTime,EntryFrame());
         }
      }
 
    bool ResolveOpposingEntry(int k,datetime now,double executionPrice,SRejectionEvent &event)
      {
+      if(!SetupTouched(k,now) || !ObserveNearbyInd(k,now)) return false;
       if(!m_applyEntryPolicyToPreventionExits || m1LBContext==NULL || zzEntry==NULL ||
-         !m_htf_lbs[k].sourceActive || CTradeRejection::Used(m_htf_lbs[k].touchCount,m_htf_lbs[k].isMitigated)) return false;
+         (!m_htf_lbs[k].sourceActive && !NearbyPending(k)) || EntryUnavailable(k)) return false;
       double buffer=m_slBufferPips*GetPipSize(m_symbol);
-      if(!CMarcoOpposingEntryWait::Ready(m_htf_lbs[k].opposingWait,m1LBContext.rawExitHistory,
+      if(!MomentumReady(m_htf_lbs[k].opposingWait,
             m_htf_lbs[k].isBullish,now,m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh,buffer,event) ||
-         event.time!=m_last_entry_bar || !MathIsValidNumber(executionPrice) || executionPrice<=0) return false;
+         CMarcoOpposingEntryWait::EntryBar(m_htf_lbs[k].opposingWait,event)!=m_last_entry_bar ||
+         !MathIsValidNumber(executionPrice) || executionPrice<=0) return false;
+      ZigZag* pivotZZ=MomentumZigZag(m_htf_lbs[k].opposingWait);
+      if(pivotZZ==NULL) return false;
       // Confirm the exact swing still exists; do not enter on a replaced pivot.
-      for(int p=zzEntry.pivots.Total()-1;p>=0;p--)
+      for(int p=pivotZZ.pivots.Total()-1;p>=0;p--)
         {
-         Pivot* pivot=(Pivot*)zzEntry.pivots.At(p);
-         if(pivot==NULL || pivot==zzEntry.projection || pivot.end==NULL || StringFind(pivot.ln,"ZZ_Proj")>=0) continue;
+         Pivot* pivot=(Pivot*)pivotZZ.pivots.At(p);
+         if(pivot==NULL || pivot==pivotZZ.projection || pivot.end==NULL || StringFind(pivot.ln,"ZZ_Proj")>=0) continue;
          if(pivot.isHigh==m_htf_lbs[k].isBullish || pivot.end.time!=event.originTime) continue;
          return MathAbs(pivot.end.price-event.originPrice)<=SymbolInfoDouble(m_symbol,SYMBOL_POINT)*0.1;
         }
@@ -1092,17 +1411,18 @@ public:
    bool CheckChochRejection(int k, datetime now, ZigZag* zz, ENUM_TIMEFRAMES tf,
                             CTradeRejectionHistory &history)
      {
+      if(!SetupTouched(k,now)) return false;
       if(m_applyEntryPolicyToPreventionExits && m_htf_lbs[k].opposingWait.required) return false;
-      datetime touch = tf == PERIOD_M1 ? m_htf_lbs[k].rejectionTouchTime : m_htf_lbs[k].rejectionHTFTouchTime;
+      datetime touch = tf == EntryFrame() ? m_htf_lbs[k].rejectionTouchTime : m_htf_lbs[k].rejectionHTFTouchTime;
       if(zz == NULL || touch == 0 ||
-         CTradeRejection::Used(m_htf_lbs[k].touchCount, m_htf_lbs[k].isMitigated)) return false;
+         EntryUnavailable(k)) return false;
       // In M1 entry mode the actual touching leg belongs to M1. The history below
       // still belongs to tf (LB TF or M1); an unconfirmed LB-TF swing must not bypass it.
-      ZigZag* legZZ = (m_entryTF == ENTRY_TF_M1 && zzEntry != NULL) ? zzEntry : zz;
-      ENUM_TIMEFRAMES legTF = (m_entryTF == ENTRY_TF_M1 && zzEntry != NULL) ? PERIOD_M1 : tf;
-      datetime legTouch = (m_entryTF == ENTRY_TF_M1 && m_htf_lbs[k].m1TouchTime > 0) ?
+      ZigZag* legZZ = (m_entryTF != ENTRY_TF_LB && zzEntry != NULL) ? zzEntry : zz;
+      ENUM_TIMEFRAMES legTF = (m_entryTF != ENTRY_TF_LB && zzEntry != NULL) ? EntryFrame() : tf;
+      datetime legTouch = (m_entryTF != ENTRY_TF_LB && m_htf_lbs[k].m1TouchTime > 0) ?
                           m_htf_lbs[k].m1TouchTime : touch;
-      datetime selectedPivot = (m_entryTF == ENTRY_TF_M1 && m_htf_lbs[k].m1ConfirmTime > 0) ?
+      datetime selectedPivot = (m_entryTF != ENTRY_TF_LB && m_htf_lbs[k].m1ConfirmTime > 0) ?
                                m_htf_lbs[k].m1PivotTime : 0;
       datetime origin = 0, legEnd = 0;
       for(int p = legZZ.pivots.Total()-1; p >= 0; p--)
@@ -1114,9 +1434,9 @@ public:
             origin = pv.end.time;
          // M1 confirmation may close several candles after the touch; retain its selected leg.
          else if(pv.start != NULL &&
-                 ((m_entryTF == ENTRY_TF_M1 && (selectedPivot > 0 ||
+                 ((m_entryTF != ENTRY_TF_LB && (selectedPivot > 0 ||
                    pv.end.time >= legTouch - legTouch % PeriodSeconds(legTF))) ||
-                  (m_entryTF != ENTRY_TF_M1 && pv.end.time + PeriodSeconds(tf) >= touch)))
+                  (m_entryTF == ENTRY_TF_LB && pv.end.time + PeriodSeconds(tf) >= touch)))
            { origin = pv.start.time; legEnd = pv.end.time; }
          break;
         }
@@ -1161,12 +1481,12 @@ public:
    bool              BlockM1OpposingLeg(int k, datetime now)
      {
       if(m_applyEntryPolicyToPreventionExits && m_htf_lbs[k].opposingWait.required) return true;
-      if(m_entryTF != ENTRY_TF_M1 || m1LBContext == NULL || zzEntry == NULL ||
+      if(m_entryTF == ENTRY_TF_LB || m1LBContext == NULL || zzEntry == NULL ||
          m_htf_lbs[k].m1TouchTime == 0 || now < m_htf_lbs[k].m1TouchTime)
          return false;
-      if(CTradeRejection::Used(m_htf_lbs[k].touchCount, m_htf_lbs[k].isMitigated))
+      if(EntryUnavailable(k))
          return true;
-      datetime touchMinute = m_htf_lbs[k].m1TouchTime - m_htf_lbs[k].m1TouchTime % 60;
+      datetime touchMinute = m_htf_lbs[k].m1TouchTime - m_htf_lbs[k].m1TouchTime % PeriodSeconds(EntryFrame());
       datetime originTime = 0;
       double originPrice = 0.0;
       bool isBull = m_htf_lbs[k].isBullish;
@@ -1211,9 +1531,115 @@ public:
       return true;
      }
 
+   bool CheckOpposingLBWaitBoundary(int k, datetime now, double low, double high)
+     {
+      if(NearbyPending(k)) return false;
+      if(!SetupTouched(k,now)) return false;
+      if(EntryUnavailable(k)) return false;
+      if(!CMarcoOpposingLBEntryFilter::Broken(m_htf_lbs[k].opposingLBWait,m_htf_lbs[k].isBullish,
+                                       low,high,m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh)) return false;
+      CTradeRejection::Retire(m_htf_lbs[k].touchCount,m_htf_lbs[k].isMitigated,m_htf_lbs[k].mitigationTime,now);
+      PrintFormat("[M1 OPPOSING LB WAIT CANCELLED] %s %s LB=%s: setup outer boundary breached.",
+                  m_symbol,EnumToString(m_tradeTF),m_htf_lbs[k].id);
+      return true;
+     }
+
+   bool OpposingLBEntryReady(int k, datetime pivot, double price, datetime available, datetime now)
+     {
+      if(!CMarcoOpposingLBEntryFilter::Enabled() || !m_htf_lbs[k].opposingLBWait.waiting) return true;
+      if(m_entryTF != ENTRY_TF_LB || (m_applyEntryPolicyToPreventionExits && m_htf_lbs[k].opposingWait.required))
+         return m1LBContext!=NULL && m1LBContext.opposingLBEntry.Ready(m_htf_lbs[k].opposingLBWait,
+                   m_htf_lbs[k].isBullish,pivot,price,available,m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh,now);
+      return m_setupOpposingLBEntry.Ready(m_htf_lbs[k].opposingLBWait,m_htf_lbs[k].isBullish,
+                   pivot,price,available,m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh,now);
+     }
+
+   // Evaluate filter padding from the current quote for this symbol.
+   double EntryFilterSpread()
+     {
+      MqlTick tick;
+      if(SymbolInfoTick(m_symbol,tick) && tick.bid>0 && tick.ask>=tick.bid)
+         return tick.ask-tick.bid;
+      return MathMax(0.0,(double)SymbolInfoInteger(m_symbol,SYMBOL_SPREAD))*SymbolInfoDouble(m_symbol,SYMBOL_POINT);
+     }
+
+   bool SkipOpposingLBPivot(int k, datetime pivot, double price, datetime available)
+     {
+      if(!SetupTouched(k,available)) return false;
+      if(!CMarcoOpposingLBEntryFilter::CheckPivot() || pivot<=0) return false;
+      bool bull=m_htf_lbs[k].isBullish, blocked=false;
+      ENUM_TIMEFRAMES entryTF=(m_entryTF != ENTRY_TF_LB ||
+         (m_applyEntryPolicyToPreventionExits && m_htf_lbs[k].opposingWait.required)) ? EntryFrame() : m_tradeTF;
+      double spread=EntryFilterSpread();
+      string id="";
+      if(m_setupOpposingLBEntry.SkipPivot(m_htf_lbs[k].opposingLBWait,bull,pivot,price,available,id,entryTF,spread))
+        {
+         blocked=true;
+         PrintFormat("[OPPOSING LB PIVOT WAIT] %s setup=%s source=%s OPPOSING LB=%s pivot=%s price=%.8f",
+                     m_symbol,EnumToString(m_tradeTF),EnumToString(m_tradeTF),id,
+                     TimeToString(pivot,TIME_DATE|TIME_SECONDS),price);
+        }
+      // Same timeframe is checked once. Both blockers contribute to the wait bounds.
+      if(entryTF!=m_tradeTF && m1LBContext!=NULL &&
+         m1LBContext.opposingLBEntry.SkipPivot(m_htf_lbs[k].opposingLBWait,bull,pivot,price,available,id,entryTF,spread))
+        {
+         blocked=true;
+         PrintFormat("[OPPOSING LB PIVOT WAIT] %s setup=%s source=%s OPPOSING LB=%s pivot=%s price=%.8f",
+                     m_symbol,EnumToString(m_tradeTF),EnumToString(entryTF),id,
+                     TimeToString(pivot,TIME_DATE|TIME_SECONDS),price);
+        }
+      return blocked;
+     }
+
+   bool SkipOpposingLBEntryPrice(int k, datetime now, double entry, datetime pivot=0, datetime confirmed=0)
+     {
+      if(!SetupTouched(k,now)) return false;
+      if(!CMarcoOpposingLBEntryFilter::CheckPrice()) return false;
+      bool bull=m_htf_lbs[k].isBullish, blocked=false;
+      bool reversalEntry=m_applyEntryPolicyToPreventionExits && m_htf_lbs[k].opposingWait.required;
+      bool useM1=reversalEntry || m_entryTF != ENTRY_TF_LB;
+      if(!reversalEntry && m_entryTF != ENTRY_TF_LB)
+        { pivot=m_htf_lbs[k].m1PivotTime; confirmed=m_htf_lbs[k].m1ConfirmTime; }
+      double spread=EntryFilterSpread();
+      string id="";
+      m_setupOpposingLBEntry.Audit(m_symbol,m_tradeTF,bull,now,entry,m_tradeTF,spread);
+      if(m_setupOpposingLBEntry.SkipPrice(m_htf_lbs[k].opposingLBWait,bull,pivot,confirmed,now,entry,id,spread))
+        {
+         blocked=true;
+         PrintFormat("[OPPOSING LB PRICE WAIT] %s setup=%s source=%s OPPOSING LB=%s entry=%.8f",
+                     m_symbol,EnumToString(m_tradeTF),EnumToString(m_tradeTF),id,entry);
+        }
+      if(useM1 && m_tradeTF!=EntryFrame() && m1LBContext!=NULL)
+        {
+         m1LBContext.opposingLBEntry.Audit(m_symbol,m_tradeTF,bull,now,entry,EntryFrame(),spread);
+         if(m1LBContext.opposingLBEntry.SkipPrice(m_htf_lbs[k].opposingLBWait,bull,pivot,confirmed,now,entry,id,spread))
+           {
+            blocked=true;
+            PrintFormat("[OPPOSING LB PRICE WAIT] %s setup=%s source=%s OPPOSING LB=%s entry=%.8f",
+                        m_symbol,EnumToString(m_tradeTF),EnumToString(EntryFrame()),id,entry);
+           }
+        }
+      if(!blocked) return false;
+      PrintFormat("[OPPOSING LB WAIT] %s setup=%s LB=%s: waiting for a new %s CHoCH and pivot beyond blocking OPPOSING LBs.",
+                  m_symbol,EnumToString(m_tradeTF),m_htf_lbs[k].id,
+                  EnumToString(useM1 ? EntryFrame() : m_tradeTF));
+      m_htf_lbs[k].m1PivotTime=0; m_htf_lbs[k].m1PivotPrice=0; m_htf_lbs[k].m1ConfirmTime=0;
+      if(useM1 && m1LBContext!=NULL)
+         CheckOpposingLBWaitBoundary(k,now,m1LBContext.opposingLBEntry.lastLow,m1LBContext.opposingLBEntry.lastHigh);
+      else CheckOpposingLBWaitBoundary(k,now,m_setupOpposingLBEntry.lastLow,m_setupOpposingLBEntry.lastHigh);
+      return true;
+     }
+
+   bool EntryZoneWaiting(int k)
+     { return (CMarcoIndEntryFilter::Enabled() && m_htf_lbs[k].indWait.waiting) ||
+              (CMarcoOpposingLBEntryFilter::Enabled() && m_htf_lbs[k].opposingLBWait.waiting); }
+
    bool CheckIndWaitBoundary(int k, datetime now, double low, double high)
      {
-      if(CTradeRejection::Used(m_htf_lbs[k].touchCount,m_htf_lbs[k].isMitigated)) return false;
+      if(NearbyPending(k)) return false;
+      if(CheckOpposingLBWaitBoundary(k,now,low,high)) return true;
+      if(!SetupTouched(k,now)) return false;
+      if(EntryUnavailable(k)) return false;
       if(!CMarcoIndEntryFilter::Broken(m_htf_lbs[k].indWait,m_htf_lbs[k].isBullish,
                                        low,high,m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh)) return false;
       CTradeRejection::Retire(m_htf_lbs[k].touchCount,m_htf_lbs[k].isMitigated,m_htf_lbs[k].mitigationTime,now);
@@ -1242,8 +1668,9 @@ public:
 
    bool IndEntryReady(int k, datetime pivot, double price, datetime available, datetime now)
      {
+      if(!OpposingLBEntryReady(k,pivot,price,available,now)) return false;
       if(!CMarcoIndEntryFilter::Enabled() || !m_htf_lbs[k].indWait.waiting) return true;
-      if(m_entryTF==ENTRY_TF_M1 || (m_applyEntryPolicyToPreventionExits && m_htf_lbs[k].opposingWait.required))
+      if(m_entryTF != ENTRY_TF_LB || (m_applyEntryPolicyToPreventionExits && m_htf_lbs[k].opposingWait.required))
          return m1LBContext!=NULL && m1LBContext.indEntry.Ready(m_htf_lbs[k].indWait,
                    m_htf_lbs[k].isBullish,pivot,price,available,m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh,now);
       return m_setupIndEntry.Ready(m_htf_lbs[k].indWait,m_htf_lbs[k].isBullish,
@@ -1252,12 +1679,14 @@ public:
 
    bool SkipIndPivot(int k, datetime pivot, double price, datetime available)
      {
+      if(SkipOpposingLBPivot(k,pivot,price,available)) return true;
       if(!CMarcoIndEntryFilter::CheckPivot() || pivot<=0) return false;
       bool bull=m_htf_lbs[k].isBullish, blocked=false;
-      ENUM_TIMEFRAMES entryTF=(m_entryTF==ENTRY_TF_M1 ||
-         (m_applyEntryPolicyToPreventionExits && m_htf_lbs[k].opposingWait.required)) ? PERIOD_M1 : m_tradeTF;
+      ENUM_TIMEFRAMES entryTF=(m_entryTF != ENTRY_TF_LB ||
+         (m_applyEntryPolicyToPreventionExits && m_htf_lbs[k].opposingWait.required)) ? EntryFrame() : m_tradeTF;
+      double spread=EntryFilterSpread();
       string id="";
-      if(m_setupIndEntry.SkipPivot(m_htf_lbs[k].indWait,bull,pivot,price,available,id,entryTF))
+      if(m_setupIndEntry.SkipPivot(m_htf_lbs[k].indWait,bull,pivot,price,available,id,entryTF,spread))
         {
          blocked=true;
          PrintFormat("[IND PIVOT WAIT] %s setup=%s source=%s IND=%s pivot=%s price=%.8f",
@@ -1266,7 +1695,7 @@ public:
         }
       // Same timeframe is checked once. Both blockers contribute to the wait bounds.
       if(entryTF!=m_tradeTF && m1LBContext!=NULL &&
-         m1LBContext.indEntry.SkipPivot(m_htf_lbs[k].indWait,bull,pivot,price,available,id,entryTF))
+         m1LBContext.indEntry.SkipPivot(m_htf_lbs[k].indWait,bull,pivot,price,available,id,entryTF,spread))
         {
          blocked=true;
          PrintFormat("[IND PIVOT WAIT] %s setup=%s source=%s IND=%s pivot=%s price=%.8f",
@@ -1278,34 +1707,36 @@ public:
 
    bool SkipIndEntryPrice(int k, datetime now, double entry, datetime pivot=0, datetime confirmed=0)
      {
+      if(SkipOpposingLBEntryPrice(k,now,entry,pivot,confirmed)) return true;
       if(!CMarcoIndEntryFilter::CheckPrice()) return false;
       bool bull=m_htf_lbs[k].isBullish, blocked=false;
       bool reversalEntry=m_applyEntryPolicyToPreventionExits && m_htf_lbs[k].opposingWait.required;
-      bool useM1=reversalEntry || m_entryTF==ENTRY_TF_M1;
-      if(!reversalEntry && m_entryTF==ENTRY_TF_M1)
+      bool useM1=reversalEntry || m_entryTF != ENTRY_TF_LB;
+      if(!reversalEntry && m_entryTF != ENTRY_TF_LB)
         { pivot=m_htf_lbs[k].m1PivotTime; confirmed=m_htf_lbs[k].m1ConfirmTime; }
+      double spread=EntryFilterSpread();
       string id="";
-      m_setupIndEntry.Audit(m_symbol,m_tradeTF,bull,now,entry,m_tradeTF);
-      if(m_setupIndEntry.SkipPrice(m_htf_lbs[k].indWait,bull,pivot,confirmed,now,entry,id))
+      m_setupIndEntry.Audit(m_symbol,m_tradeTF,bull,now,entry,m_tradeTF,spread);
+      if(m_setupIndEntry.SkipPrice(m_htf_lbs[k].indWait,bull,pivot,confirmed,now,entry,id,spread))
         {
          blocked=true;
          PrintFormat("[IND PRICE WAIT] %s setup=%s source=%s IND=%s entry=%.8f",
                      m_symbol,EnumToString(m_tradeTF),EnumToString(m_tradeTF),id,entry);
         }
-      if(useM1 && m_tradeTF!=PERIOD_M1 && m1LBContext!=NULL)
+      if(useM1 && m_tradeTF!=EntryFrame() && m1LBContext!=NULL)
         {
-         m1LBContext.indEntry.Audit(m_symbol,m_tradeTF,bull,now,entry,PERIOD_M1);
-         if(m1LBContext.indEntry.SkipPrice(m_htf_lbs[k].indWait,bull,pivot,confirmed,now,entry,id))
+         m1LBContext.indEntry.Audit(m_symbol,m_tradeTF,bull,now,entry,EntryFrame(),spread);
+         if(m1LBContext.indEntry.SkipPrice(m_htf_lbs[k].indWait,bull,pivot,confirmed,now,entry,id,spread))
            {
             blocked=true;
             PrintFormat("[IND PRICE WAIT] %s setup=%s source=%s IND=%s entry=%.8f",
-                        m_symbol,EnumToString(m_tradeTF),EnumToString(PERIOD_M1),id,entry);
+                        m_symbol,EnumToString(m_tradeTF),EnumToString(EntryFrame()),id,entry);
            }
         }
       if(!blocked) return false;
       PrintFormat("[IND WAIT] %s setup=%s LB=%s: waiting for a new %s CHoCH and pivot beyond blocking INDs.",
                   m_symbol,EnumToString(m_tradeTF),m_htf_lbs[k].id,
-                  EnumToString(useM1 ? PERIOD_M1 : m_tradeTF));
+                  EnumToString(useM1 ? EntryFrame() : m_tradeTF));
       m_htf_lbs[k].m1PivotTime=0; m_htf_lbs[k].m1PivotPrice=0; m_htf_lbs[k].m1ConfirmTime=0;
       if(useM1 && m1LBContext!=NULL)
          CheckIndWaitBoundary(k,now,m1LBContext.indEntry.lastLow,m1LBContext.indEntry.lastHigh);
@@ -1348,9 +1779,10 @@ public:
 
    bool ObservePivotEntryRange(int k, datetime sampleTime, double low, double high)
      {
+      if(!SetupTouched(k,sampleTime)) return false;
       if(!CMarcoPivotEntry::Enabled() || m_htf_lbs[k].entryTriggerTime<=0 ||
          sampleTime<m_htf_lbs[k].entryTriggerTime+PeriodSeconds(m_tradeTF)) return false;
-      if(CTradeRejection::Used(m_htf_lbs[k].touchCount,m_htf_lbs[k].isMitigated)) return true;
+      if(EntryUnavailable(k)) return true;
       bool bull=m_htf_lbs[k].isBullish;
       // A waiting edge entry never receives the SL buffer as extra LB validity.
       if(CTradeRejection::BoundaryBroken(bull,low,high,m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh,0))
@@ -1370,8 +1802,9 @@ public:
    bool GetLatestEntryPivot(int k, datetime now, ZigZag* zz, bool m1,
                             datetime &pivot, double &price, datetime &confirmed)
      {
+      if(!SetupTouched(k,now)) return false;
       pivot=0; price=0; confirmed=0;
-      if(zz==NULL || CTradeRejection::Used(m_htf_lbs[k].touchCount,m_htf_lbs[k].isMitigated)) return false;
+      if(zz==NULL || EntryUnavailable(k)) return false;
       int selected=-1; datetime latest=0, known=0;
       int count=m1 ? ArraySize(m_m1PivotConfirmations) : ArraySize(m_pivotConfirmations);
       for(int p=0;p<zz.pivots.Total() && p<count;p++)
@@ -1417,9 +1850,9 @@ public:
       if(m1)
         {
          if(!CTradeRejection::M1Pivot(bull,current.isHigh,latest,current.end.price,
-                                     m_htf_lbs[k].m1TouchTime,known,now,m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh)) return false;
+                                     m_htf_lbs[k].m1TouchTime,known,now,m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh,EntryFrame())) return false;
         }
-      else if(latest<=m_htf_lbs[k].entryTriggerTime) return false;
+      else if(latest<=SetupTouchPivotCutoff(k)) return false;
       if(!IndEntryReady(k,latest,current.end.price,known,now) || SkipIndPivot(k,latest,current.end.price,known)) return false;
       pivot=latest; price=current.end.price; confirmed=known;
       if(m1)
@@ -1457,7 +1890,7 @@ public:
                (pv.end.time<=m_htf_lbs[k].indWait.rejectedPivot || available<=m_htf_lbs[k].indWait.rejectedAvailable)) continue;
             if(!IndEntryReady(k,pv.end.time,pv.end.price,available,now)) continue;
             if(!CTradeRejection::M1Pivot(m_htf_lbs[k].isBullish, pv.isHigh, pv.end.time, pv.end.price,
-                                        m_htf_lbs[k].m1TouchTime, available, now, m_htf_lbs[k].zoneLow, m_htf_lbs[k].zoneHigh))
+                                        m_htf_lbs[k].m1TouchTime, available, now, m_htf_lbs[k].zoneLow, m_htf_lbs[k].zoneHigh,EntryFrame()))
                continue;
             if(selected < 0 || available < earliest)
               {
@@ -1519,6 +1952,20 @@ public:
             m_lastOppositeBlockTicket=ticket;
            }
          return true;
+        }
+      return false;
+     }
+
+   bool RecoveryPivotCurrent(ZigZag *zz,datetime at,double price)
+     {
+      if(zz==NULL || at<=0 || price<=0) return false;
+      for(int p=zz.pivots.Total()-1;p>=0;p--)
+        {
+         Pivot *pivot=(Pivot*)zz.pivots.At(p);
+         if(pivot==NULL || pivot==zz.projection || pivot.end==NULL || StringFind(pivot.ln,"ZZ_Proj")>=0) continue;
+         // An intervening confirmed pivot means the returning leg changed.
+         // Never approve that new leg using a historically valid older pivot.
+         return pivot.end.time==at && pivot.end.price==price;
         }
       return false;
      }
@@ -1605,14 +2052,20 @@ public:
       return (lots >= minLot && lots <= cap + 1e-10) ? lots : 0.0;
      }
 
-   bool              SendCheckedEntry(CTrade &trade, bool isBull, double entryPrice, double slPrice,
-                                      double tpPrice, string setupKey, double &lots, MqlTradeResult &result)
+   bool              PrepareCheckedEntry( bool isBull, double entryPrice, double slPrice,
+                                      double tpPrice, string setupKey, double &lots, MqlTradeResult &result,
+                                      MqlTradeRequest &request,bool replacing=false)
      {
       double riskLots = 0.0, marginLots = 0.0;
       double sizingCapital=CMarcoRiskCapital::LiveBase();
       ZeroMemory(result);
       lots=0.0;
-      if(HasOppositePosition(isBull)) return false;
+      if(HasOppositePosition(isBull))
+        {
+         MqlTick quote={}; bool found=false;
+         if(!replacing || !SymbolInfoTick(m_symbol,quote) ||
+            !CMarcoQualifiedReversal::Ready(m_symbol,m_magic,isBull,quote,found)) return false;
+        }
       uint permission=CMarcoBrokerExecution::CurrentEntryCode(m_symbol,isBull);
       if(permission!=0)
         {
@@ -1629,7 +2082,7 @@ public:
                      m_symbol,CMarcoRiskCapital::Name(),sizingCapital,AccountInfoDouble(ACCOUNT_MARGIN_FREE),riskLots,marginLots);
          return false;
         }
-      MqlTradeRequest request = {};
+      ZeroMemory(request);
       request.action = TRADE_ACTION_DEAL;
       request.magic = m_magic;
       request.symbol = m_symbol;
@@ -1740,6 +2193,14 @@ public:
                   riskLots, marginLots, lots, margin, check.margin_free, check.retcode));
       Print(StringFormat("[ENTRY SIZING] %s: riskBase=%s capital=%.2f riskPercent=%.4f budget=%.2f estimatedSLRisk=%.2f entry=%.8f bufferedSL=%.8f min=%.8f max=%.8f step=%.8f directionalLimit=%.8f used=%.8f capacity=%.8f",
                   m_symbol,CMarcoRiskCapital::Name(),MathMin(sizingCapital,capitalNow),m_riskPercent,riskBudget,-stopLoss,entryPrice,slPrice,minimum,maximum,lotStep,limit,used,capacity));
+      return true;
+     }
+
+   bool              SendCheckedEntry(CTrade &trade, bool isBull, double entryPrice, double slPrice,
+                                      double tpPrice, string setupKey, double &lots, MqlTradeResult &result)
+     {
+      MqlTradeRequest request={};
+      if(!PrepareCheckedEntry(isBull,entryPrice,slPrice,tpPrice,setupKey,lots,result,request)) return false;
       trade.SetAsyncMode(false);
       // Refresh after sizing and broker checks: a different setup/EA may have opened.
       if(HasOppositePosition(isBull)) return false;
@@ -1750,14 +2211,40 @@ public:
              result.deal > 0 && result.volume > 0.0 && result.price > 0.0;
      }
 
+   bool SendRecoveryCheckedEntry(CTrade &trade,bool isBull,double entryPrice,double slPrice,
+                                 double tpPrice,string setupKey,string lbId,double &lots,MqlTradeResult &result,bool &attempted)
+     {
+      attempted=false;
+      MqlTradeRequest request={};
+      if(!PrepareCheckedEntry(isBull,entryPrice,slPrice,tpPrice,setupKey,lots,result,request)) return false;
+      trade.SetAsyncMode(false);
+      if(HasOppositePosition(isBull)) return false;
+      MqlTick quote={};
+      if(!SymbolInfoTick(m_symbol,quote) || (isBull ? quote.ask : quote.bid)!=entryPrice ||
+         !g_marcoRecovery.Permit(m_symbol,(int)m_tradeTF,lbId,isBull ? 1 : -1,quote,m_proxPips*GetPipSize(m_symbol))) return false;
+      attempted=true;
+      bool sent=trade.OrderSend(request,result);
+      PrintFormat("[RECOVERY ENTRY RESULT] %s LB=%s sent=%s code=%u order=%I64u deal=%I64u volume=%.8f %s",
+                  m_symbol,lbId,sent ? "true" : "false",result.retcode,result.order,result.deal,result.volume,result.comment);
+      return sent && (result.retcode==TRADE_RETCODE_DONE || result.retcode==TRADE_RETCODE_DONE_PARTIAL) &&
+             result.deal>0 && result.volume>0.0 && result.price>0.0;
+     }
+
    void ObserveEntryClusters(CMarcoLBEntryClusters &book,datetime now,CLiquidityBlockLogic* logic,int pass)
      {
       for(int k=0;k<m_htf_lb_count;k++)
         {
          if(m_htf_lbs[k].entryTriggerTime<=0 || m_htf_lbs[k].createdTime<CMarcoLBEntryClusters::Day(now)) continue;
-         for(int z=0;z<logic.m_liquidity_blocks.Total();z++)
+         if(NearbyPending(k))
            {
-            CLiquidityBlock* lb=(CLiquidityBlock*)logic.m_liquidity_blocks.At(z);
+            book.Observe(m_symbol,(int)m_tradeTF,m_htf_lbs[k].id,m_htf_lbs[k].isBullish ? 1 : -1,
+                          m_htf_lbs[k].zoneLow,m_htf_lbs[k].zoneHigh,now,false,m_htf_lbs[k].createdTime);
+            if(m_htf_lbs[k].opposingRejectedAt>0) book.RejectOpposing(m_symbol,(int)m_tradeTF,m_htf_lbs[k].id,m_htf_lbs[k].opposingRejectedAt);
+            continue;
+           }
+         for(int z=0;z<logic.m_candidates.Total();z++)
+           {
+            CLiquidityBlock* lb=(CLiquidityBlock*)logic.m_candidates.At(z);
             if(lb==NULL || lb.id!=m_htf_lbs[k].id || (pass==0)!=lb.isMitigated) continue;
             datetime freshQualified=0;
             if(lb.triggerType==LB_TRIGGER_BL_IND || lb.triggerType==LB_TRIGGER_BR_IND)
@@ -1785,10 +2272,13 @@ public:
            {
             SMarcoLBClusterNode node=book.nodes[n];
             if(node.symbol!=m_symbol || node.tf!=(int)m_tradeTF || node.day!=CMarcoLBEntryClusters::Day(now) || node.mitigated || node.retired) continue;
+            bool held=false;
+            for(int k=0;k<m_htf_lb_count;k++) if(m_htf_lbs[k].id==node.id && NearbyPending(k)) { held=true; break; }
+            if(held) continue;
             bool found=false;
-            for(int z=0;z<logic.m_liquidity_blocks.Total();z++)
+            for(int z=0;z<logic.m_candidates.Total();z++)
               {
-               CLiquidityBlock* lb=(CLiquidityBlock*)logic.m_liquidity_blocks.At(z);
+               CLiquidityBlock* lb=(CLiquidityBlock*)logic.m_candidates.At(z);
                if(lb!=NULL && lb.id==node.id) { found=true; break; }
               }
             if(found) continue;
@@ -1808,8 +2298,8 @@ public:
       datetime day=CMarcoLBEntryClusters::Day(now);
       for(int k=0;k<m_htf_lb_count;k++)
         {
-         if(!m_htf_lbs[k].sourceActive || m_htf_lbs[k].entryTriggerTime<=0 ||
-            CTradeRejection::Used(m_htf_lbs[k].touchCount,m_htf_lbs[k].isMitigated)) continue;
+         if((!m_htf_lbs[k].sourceActive && !NearbyPending(k)) || m_htf_lbs[k].entryTriggerTime<=0 ||
+            EntryUnavailable(k)) continue;
          datetime available=m_htf_lbs[k].entryTriggerTime+PeriodSeconds(m_tradeTF);
          bool ind=(m_htf_lbs[k].triggerType==LB_TRIGGER_BL_IND || m_htf_lbs[k].triggerType==LB_TRIGGER_BR_IND);
          datetime origin=ind ? m_htf_lbs[k].inducementOriginTime : m_htf_lbs[k].sweepLineTime;
@@ -1817,9 +2307,9 @@ public:
          string source=""; datetime used=0;
          if(!book.Eligible(m_symbol,(int)m_tradeTF,m_htf_lbs[k].id,now) ||
             book.Blocked(m_symbol,(int)m_tradeTF,m_htf_lbs[k].id,now,source,used)) continue;
-         for(int z=0;z<logic.m_liquidity_blocks.Total();z++)
+         for(int z=0;z<logic.m_candidates.Total();z++)
            {
-            CLiquidityBlock* lb=(CLiquidityBlock*)logic.m_liquidity_blocks.At(z);
+            CLiquidityBlock* lb=(CLiquidityBlock*)logic.m_candidates.At(z);
             if(lb==NULL || lb.id!=m_htf_lbs[k].id) continue;
             if(!lb.isMitigated)
                CMarcoLBTFPreference::Observe(m_symbol,m_tradeTF,lb.id,lb.isBullish,
@@ -1931,7 +2421,7 @@ public:
 
    double ExtensionSourcePivot(const SMarcoExtensionSource &source, int direction, datetime now)
      {
-      bool m1=source.tf==PERIOD_M1;
+      bool m1=source.tf==EntryFrame();
       int count=m1 ? ArraySize(m_m1PivotConfirmations) : ArraySize(m_pivotConfirmations);
       for(int p=0;p<count;p++)
         {
@@ -1948,11 +2438,11 @@ public:
      {
       if(plan.remaining<=1e-9) return false;
       SMarcoExtensionSource source; source.tf=0; source.id=""; source.created=0; source.available=0;
-      int preferred=m_entryTF==ENTRY_TF_M1 ? (int)PERIOD_M1 : (int)m_tradeTF;
+      int preferred=m_entryTF != ENTRY_TF_LB ? (int)EntryFrame() : (int)m_tradeTF;
       string before=state.seen;
       int count=CMarcoLBExtension::Observe(m_htfRejection,plan,state,opened,now,(int)m_tradeTF,preferred,source);
-      if(m1LBContext!=NULL && m_tradeTF!=PERIOD_M1)
-         count+=CMarcoLBExtension::Observe(m1LBContext.rejectionHistory,plan,state,opened,now,(int)PERIOD_M1,preferred,source);
+      if(m1LBContext!=NULL && m_tradeTF!=EntryFrame())
+         count+=CMarcoLBExtension::Observe(m1LBContext.rejectionHistory,plan,state,opened,now,(int)EntryFrame(),preferred,source);
       if(count>0)
         {
          double tick=SymbolInfoDouble(m_symbol,SYMBOL_TRADE_TICK_SIZE);
@@ -1964,7 +2454,7 @@ public:
               {
                pivot=ExtensionSourcePivot(source,plan.direction,now);
                double stop=plan.entry;
-               if(pivot>0) CMarcoSymbolUnits::BufferedStop(m_symbol,pivot,m_slBufferPips,plan.direction==1,stop);
+               if(pivot>0) CMarcoSLBuffer::BufferedStop(m_symbol,pivot,m_slBufferPips,plan.direction==1,plan.entry,stop);
                CMarcoStagedTP::TightenStop(plan,stop);
               }
             Print(StringFormat("[LB TP EXTEND] %s %s entry=%s new_LBs=%d total=%d last_TP=%.8f remaining=%.2f%% source=%s LB=%s source_pivot=%.8f SL=%.8f",
@@ -1991,8 +2481,12 @@ public:
            {
             int action=0;
             SMarcoLiveTPState state;
+            double vicinityDistance=0.0;
+            bool useVicinity=false;
             if(CMarcoLiveStagedTP::Load(m_magic,m_trades[i].positionId,state))
               {
+               useVicinity=m_enableVicinityExit && CMarcoTPVicinity::Distance(
+                              m_tpVicinityPips,GetPipSize(m_symbol),state.plan.entry,vicinityDistance);
                SMarcoStructureExit signal; ZeroMemory(signal);
                if(m_applyEntryPolicyToPreventionExits)
                  {
@@ -2001,10 +2495,13 @@ public:
                      MqlTick quote={};
                      if(SymbolInfoTick(m_symbol,quote))
                        {
-                        datetime seen0=state.plan.sequence.seen[0],seen1=state.plan.sequence.seen[1];
+                        datetime previousSeen[MARCO_OPPOSING_TF_SLOTS];
+                        ArrayCopy(previousSeen,state.plan.sequence.seen);
                         int previousStep=state.plan.sequence.step; bool previousReversalDone=state.plan.reversalEntryDone;
                         SMarcoSequenceSignal sequence=ObserveOpposingSequence(state.plan,m_trades[i].openTime,TimeCurrent(),state.plan.direction==1 ? quote.bid : quote.ask);
-                        bool advanced=previousReversalDone!=state.plan.reversalEntryDone || previousStep!=state.plan.sequence.step || seen0!=state.plan.sequence.seen[0] || seen1!=state.plan.sequence.seen[1];
+                        bool advanced=previousReversalDone!=state.plan.reversalEntryDone || previousStep!=state.plan.sequence.step;
+                        for(int cursor=0;cursor<MARCO_OPPOSING_TF_SLOTS;cursor++)
+                           if(previousSeen[cursor]!=state.plan.sequence.seen[cursor]) advanced=true;
                         if(advanced && !CMarcoLiveStagedTP::Save(m_magic,m_trades[i].positionId,state))
                           { Print("[OPPOSING SEQUENCE ERROR] Cannot save event progress; no close submitted."); continue; }
                         if(sequence.step>0)
@@ -2017,7 +2514,7 @@ public:
                else signal=CMarcoStructureExit::Evaluate(m_htfRejection,state.plan,m_trades[i].openTime,TimeCurrent(),m_tradeTF);
                if(!m_applyEntryPolicyToPreventionExits && m1LBContext!=NULL)
                  {
-                  SMarcoStructureExit m1=CMarcoStructureExit::Evaluate(m1LBContext.rejectionHistory,state.plan,m_trades[i].openTime,TimeCurrent(),PERIOD_M1);
+                  SMarcoStructureExit m1=CMarcoStructureExit::Evaluate(m1LBContext.rejectionHistory,state.plan,m_trades[i].openTime,TimeCurrent(),EntryFrame());
                   if(m1.action>signal.action) signal=m1;
                  }
                action=signal.action;
@@ -2036,14 +2533,14 @@ public:
                               signal.lbId,TimeToString(signal.eventTime,TIME_DATE|TIME_SECONDS),signal.level);
               }
             bool updated=CMarcoLiveStagedTP::Manage(trade,m_magic,m_trades[i].positionId,m_symbol,
-                           m_enableVicinityExit,m_tpVicinityPips*GetPipSize(m_symbol),m_tpVicinityTF,action);
+                           useVicinity,vicinityDistance,m_tpVicinityTF,action,m_fallbackRR);
             if(updated || CMarcoLiveStagedTP::Select(m_trades[i].positionId)==0)
               { RefreshTradeHistory(i); changed=true; }
            }
       return changed;
      }
 
-   double            FindOpposingIND_TP(bool isBull, double entryPx, datetime sessionStart, datetime sessionEnd)
+   double            FindOpposingIND_TP(bool isBull, double entryPx, datetime sessionStart, datetime sessionEnd, double riskDist, double tpSpread, double tickSize, int digits)
      {
       double tp = 0.0;
       double bestDist = DBL_MAX;
@@ -2058,6 +2555,10 @@ public:
 
          datetime indTime = (ind.inducementTime > 0) ? ind.inducementTime : ind.createdTime;
          if(indTime < sessionStart || indTime > sessionEnd)
+            continue;
+
+         double candidate=(isBull ? ind.zoneHigh : ind.zoneLow);
+         if(m_fallbackRR!=1.0 && !CMarcoStagedTP::ZoneTargetAtLeastOneR(isBull,entryPx,riskDist,candidate,tpSpread,tickSize,digits))
             continue;
 
          if(isBull)
@@ -2088,20 +2589,24 @@ public:
       return tp;
      }
 
-   double            FindOpposingLB_TP(bool isBull, double entryPx, datetime sessionStart, datetime sessionEnd)
+   double            FindOpposingLB_TP(bool isBull, double entryPx, datetime sessionStart, datetime sessionEnd, double riskDist, double tpSpread, double tickSize, int digits)
      {
       double tp = 0.0;
       double bestDist = DBL_MAX;
       if(lbLogicLtf == NULL)
          return 0.0;
 
-      for(int b = 0; b < lbLogicLtf.m_liquidity_blocks.Total(); b++)
+      for(int b = 0; b < lbLogicLtf.m_candidates.Total(); b++)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)lbLogicLtf.m_liquidity_blocks.At(b);
+         CLiquidityBlock* lb = (CLiquidityBlock*)lbLogicLtf.m_candidates.At(b);
          if(lb == NULL || lb.isMitigated)
             continue;
 
          if(lb.createdTime < sessionStart || lb.createdTime > sessionEnd)
+            continue;
+
+         double candidate=(isBull ? lb.zoneLow : lb.zoneHigh);
+         if(m_fallbackRR!=1.0 && !CMarcoStagedTP::ZoneTargetAtLeastOneR(isBull,entryPx,riskDist,candidate,tpSpread,tickSize,digits))
             continue;
 
          if(isBull)
@@ -2150,11 +2655,12 @@ public:
                           bool adjustTPForSpread = true, bool enableVicinityExit = true,
                           double tpVicinityPips = 1.0, ENUM_TIMEFRAMES tpVicinityTF = PERIOD_M1,
                           ENUM_MARCO_ENTRY_TF entryTF = ENTRY_TF_LB,
-                          bool applyEntryPolicyToPreventionExits = false)
+                          bool applyEntryPolicyToPreventionExits = false,
+                          bool applySameRuleOnBothTypeOfLBs = false)
      {
       m_symbol                 = sym;
       m_tradeTF                = trdTF;
-      m_tpTF                   = PERIOD_M1; // Staged structural targets are always M1.
+      m_tpTF                   = entryTF==ENTRY_TF_LB ? trdTF : (ENUM_TIMEFRAMES)entryTF; // Targets follow the entry timeframe.
       m_entryTF                = entryTF;
       m_riskPercent            = riskPct;
       m_slBufferPips           = slPips;
@@ -2164,6 +2670,7 @@ public:
       m_startTime              = startTime;
       m_riskyMode              = riskyMode;
       m_applyEntryPolicyToPreventionExits = applyEntryPolicyToPreventionExits;
+      m_applySameRuleOnBothTypeOfLBs = applySameRuleOnBothTypeOfLBs;
       m_requireZZConfirmation  = requireZZConf;
       m_useFallbackTP          = useFallbackTP;
       m_fallbackRR             = fallbackRR;
@@ -2189,13 +2696,14 @@ public:
       m_adjustTPForSpread      = adjustTPForSpread;
       m_enableVicinityExit     = enableVicinityExit;
       m_tpVicinityPips         = tpVicinityPips;
-      m_tpVicinityTF           = tpVicinityTF;
+      m_tpVicinityTF           = EntryFrame(); // Same candle clock as entry.
+      PrintFormat("[ENTRY TIMEFRAME] %s setup=%s entry=%s; confirmation, targets, giveback and vicinity follow entry TF.",m_symbol,EnumToString(m_tradeTF),EnumToString(EntryFrame()));
 
       SMarcoSymbolUnits symbolUnits;
       double slBuffer=0.0;
       if(CMarcoSymbolUnits::Load(m_symbol, symbolUnits) &&
          CMarcoSymbolUnits::Buffer(m_slBufferPips, symbolUnits.pip, slBuffer))
-         PrintFormat("[PIP UNITS] %s: pip=%.8f tick=%.8f SL buffer=%.8f pips -> %.8f price; stops round outward to ticks.",
+         PrintFormat("[PIP UNITS] %s: pip=%.8f tick=%.8f legacy entry tolerance=%.8f pips -> %.8f price; SL placement uses configured InpSLBufferMode and rounds outward to ticks.",
                      m_symbol, symbolUnits.pip, symbolUnits.tick, m_slBufferPips, slBuffer);
       else
          PrintFormat("[PIP UNITS] %s: invalid price units or InpSLBufferPips; entries blocked until valid.", m_symbol);
@@ -2226,7 +2734,7 @@ public:
       m1LBContext.Init(m_trackSweepsAnywhere, m_trackPostIndCHoCH, m_minTouches, m_proxPips,
                        m_strictOrigin, m_mergeClustered, m_clusterTol, m_expandBounds,
                        m_chkDS, m_chkOB, m_chkSP, m_chkFZ, m_chkBB, SymbolInfoDouble(m_symbol,SYMBOL_POINT),
-                       m_applyEntryPolicyToPreventionExits);
+                       m_applyEntryPolicyToPreventionExits,EntryFrame());
 
       Settings* sHtf = new Settings(m_zzDev, m_zzDepth, clrNONE, true, false, false, false, m_priceDiff);
       sHtf.draw = false;
@@ -2291,7 +2799,7 @@ public:
       if(endT < startT)
          return;
       MqlRates closedRates[];
-      int rates_total = CopyRates(m_symbol, tf, startT, endT, closedRates);
+      int rates_total = g_marcoCalculations.Rates(m_symbol, tf, startT, endT, closedRates);
       if(rates_total <= 0 || !CMarcoHistoryContext::HasPriorContext(closedRates[0].time,GetSessionStartTime()))
          return;
 
@@ -2366,13 +2874,18 @@ public:
                      ZeroMemory(m_htf_lbs[sz].pivotWatch);
                    ZeroMemory(m_htf_lbs[sz].opposingWait);
                      CMarcoIndEntryFilter::Reset(m_htf_lbs[sz].indWait);
-                     m_htf_lbs[sz].rejectionTouchTime = 0;
+                     CMarcoOpposingLBEntryFilter::Reset(m_htf_lbs[sz].opposingLBWait);
+                     m_htf_lbs[sz].stackWaitId=""; m_htf_lbs[sz].stackBlockedThrough=0;
+                  m_htf_lbs[sz].setupTouchTime = 0;
+                     m_htf_lbs[sz].setupTouchSampleTime = 0;
+                  m_htf_lbs[sz].rejectionTouchTime = 0;
                      m_htf_lbs[sz].rejectionHTFTouchTime = 0;
                      m_htf_lbs[sz].m1PivotTime = 0;
                      m_htf_lbs[sz].m1PivotPrice = 0.0;
                      m_htf_lbs[sz].m1ConfirmTime = 0;
                      m_htf_lbs[sz].sweepLineTime        = src.sweepLineTime;
                      m_htf_lbs[sz].inducementOriginTime = src.inducementOriginTime;
+                     m_htf_lbs[sz].causalChochTime = src.causalChochTime;
 
                      double buffer = m_slBufferPips * pipSize;
                      bool isMit = false;
@@ -2404,7 +2917,7 @@ public:
                      double fpPrice = 0.0;
                      int pivotTouches = CountTouchingPivots(src.isBullish, src.zoneHigh, src.zoneLow, buffer,
                                                             m_htf_time[i], endT, zz, fpTime, fpPrice, fpConfTime);
-                     if(m_entryTF == ENTRY_TF_M1)
+                     if(m_entryTF != ENTRY_TF_LB)
                         pivotTouches = 0;
 
                      if(!m_riskyMode)
@@ -2449,9 +2962,7 @@ public:
                      m_htf_lbs[cached].sweepLineTime = src.sweepLineTime;
                      break;
                     }
-                  datetime structureTime = lbLgc.EntryTriggerStructureTime(
-                                              m_htf_lbs[cached].isBullish,m_htf_lbs[cached].triggerType,
-                                              m_htf_lbs[cached].sweepLineTime,ind,ms,m_htf_time[i]);
+                  datetime structureTime = lbLgc.RegisteredQualificationTime(m_htf_lbs[cached].id,ms,m_htf_time[i]);
                   if(structureTime > 0)
                      m_htf_lbs[cached].entryTriggerTime = m_htf_time[i];
                  }
@@ -2471,18 +2982,31 @@ public:
                      m_htf_lbs[cached].zoneLow              = src.zoneLow;
                      m_htf_lbs[cached].sweepLineTime        = src.sweepLineTime;
                      m_htf_lbs[cached].inducementOriginTime = src.inducementOriginTime;
+                     m_htf_lbs[cached].causalChochTime = src.causalChochTime;
                      m_htf_lbs[cached].nomenclature         = src.GetNomenclature(ms.tf_str());
                      break;
                     }
                   if(!foundSource && m_htf_lbs[cached].sourceActive)
                     {
                      m_htf_lbs[cached].sourceActive = false;
+                  if(NearbyPending(cached))
+                    {
+                     bool physicallyMitigated=m_htf_lbs[cached].isMitigated;
+                     for(int z=0;z<lbLogicHtf.m_candidates.Total();z++)
+                       {
+                        CLiquidityBlock *source=(CLiquidityBlock*)lbLogicHtf.m_candidates.At(z);
+                        if(source!=NULL && source.id==m_htf_lbs[cached].id && source.isMitigated) physicallyMitigated=true;
+                       }
+                     if(CMarcoNearbyIndWait::KeepAfterRemoval(m_htf_lbs[cached].opposingWait,physicallyMitigated))
+                       { m_htf_lbs[cached].isMitigated=true; continue; }
+                    }
                      CTradeRejection::Retire(m_htf_lbs[cached].touchCount, m_htf_lbs[cached].isMitigated,
                                              m_htf_lbs[cached].mitigationTime, m_htf_time[i] + PeriodSeconds(tf));
                      m_htf_lbs[cached].m1TouchTime = 0;
                      ZeroMemory(m_htf_lbs[cached].pivotEntry);
                      ZeroMemory(m_htf_lbs[cached].pivotWatch);
                      CMarcoIndEntryFilter::Reset(m_htf_lbs[cached].indWait);
+                     CMarcoOpposingLBEntryFilter::Reset(m_htf_lbs[cached].opposingLBWait);
                      m_htf_lbs[cached].m1PivotTime = 0;
                      m_htf_lbs[cached].m1PivotPrice = 0.0;
                      m_htf_lbs[cached].m1ConfirmTime = 0;
@@ -2491,7 +3015,8 @@ public:
                                  TimeToString(m_htf_time[i] + PeriodSeconds(tf), TIME_DATE|TIME_SECONDS));
                     }
                  }
-               CaptureSetupIndContext(ind,ms,m_htf_time[i]+PeriodSeconds(tf),m_htf_low[i],m_htf_high[i]);
+               m_setupOpposingLBEntry.Capture(lbLgc,ms,m_htf_time[i]+PeriodSeconds(tf),m_htf_low[i],m_htf_high[i]);
+            CaptureSetupIndContext(ind,ms,m_htf_time[i]+PeriodSeconds(tf),m_htf_low[i],m_htf_high[i]);
                CaptureRejectionContext(ms, lbLgc, ind, m_htf_time[i] + PeriodSeconds(tf), m_htfRejection);
                AuditChochTouches(m_htf_time[i], m_htf_low[i], m_htf_high[i], m_htf_time[i] + PeriodSeconds(tf), zz, tf, m_htfRejection);
               }
@@ -2544,13 +3069,13 @@ public:
       if(!EnsureHistoryStart()) return;
       if(zzEntry == NULL)
          return;
-      datetime currentBar = iTime(m_symbol, PERIOD_M1, 0);
+      datetime currentBar = g_marcoCalculations.BarTime(m_symbol, EntryFrame());
       datetime from = m_last_entry_bar > 0 ? m_last_entry_bar + 1 : m_historyStart;
       if(currentBar <= 0 || from >= currentBar ||
-         (m_last_entry_bar > 0 && m_last_entry_bar + PeriodSeconds(PERIOD_M1) >= currentBar))
+         (m_last_entry_bar > 0 && m_last_entry_bar + PeriodSeconds(EntryFrame()) >= currentBar))
          return;
       MqlRates closedRates[];
-      int count = CopyRates(m_symbol, PERIOD_M1, from, currentBar - 1, closedRates);
+      int count = g_marcoCalculations.Rates(m_symbol, EntryFrame(), from, currentBar - 1, closedRates);
       if(m_last_entry_bar==0 && count>0 && !CMarcoHistoryContext::HasPriorContext(closedRates[0].time,GetSessionStartTime())) return;
       for(int r = 0; r < count; r++)
          FeedM1EntryBar(closedRates[r].time, closedRates[r].open, closedRates[r].high, closedRates[r].low, closedRates[r].close, closedRates[r].tick_volume);
@@ -2562,13 +3087,13 @@ public:
       double pipSize = GetPipSize(m_symbol);
       if(pipSize <= 0.0) return;
 
-      datetime htfCurrent = iTime(m_symbol, m_tradeTF, 0);
+      datetime htfCurrent = g_marcoCalculations.BarTime(m_symbol, m_tradeTF);
       datetime htfFrom = (m_last_htf_bar > 0) ? m_last_htf_bar + 1 : m_historyStart;
-      if(htfCurrent > htfFrom && (m_entryTF != ENTRY_TF_M1 || m_last_htf_bar == 0 ||
+      if(htfCurrent > htfFrom && (m_entryTF == ENTRY_TF_LB || m_last_htf_bar == 0 ||
                                   m_last_htf_bar + PeriodSeconds(m_tradeTF) < htfCurrent))
         {
          MqlRates htfRates[];
-         int copied = CopyRates(m_symbol, m_tradeTF, htfFrom, htfCurrent - 1, htfRates);
+         int copied = g_marcoCalculations.Rates(m_symbol, m_tradeTF, htfFrom, htfCurrent - 1, htfRates);
          if(m_last_htf_bar==0 && copied>0 && !CMarcoHistoryContext::HasPriorContext(htfRates[0].time,GetSessionStartTime())) return;
          for(int r = 0; r < copied; r++)
            {
@@ -2634,6 +3159,10 @@ public:
                   ZeroMemory(m_htf_lbs[sz].pivotWatch);
                      ZeroMemory(m_htf_lbs[sz].opposingWait);
                   CMarcoIndEntryFilter::Reset(m_htf_lbs[sz].indWait);
+                  CMarcoOpposingLBEntryFilter::Reset(m_htf_lbs[sz].opposingLBWait);
+                  m_htf_lbs[sz].stackWaitId=""; m_htf_lbs[sz].stackBlockedThrough=0;
+                  m_htf_lbs[sz].setupTouchTime = 0;
+                  m_htf_lbs[sz].setupTouchSampleTime = 0;
                   m_htf_lbs[sz].rejectionTouchTime = 0;
                   m_htf_lbs[sz].rejectionHTFTouchTime = 0;
                   m_htf_lbs[sz].m1PivotTime = 0;
@@ -2641,6 +3170,7 @@ public:
                   m_htf_lbs[sz].m1ConfirmTime = 0;
                   m_htf_lbs[sz].sweepLineTime        = src.sweepLineTime;
                   m_htf_lbs[sz].inducementOriginTime = src.inducementOriginTime;
+                  m_htf_lbs[sz].causalChochTime = src.causalChochTime;
                   m_htf_lbs[sz].touchCount           = 0;
                   m_htf_lbs[sz].isMitigated          = false;
                   m_htf_lbs[sz].mitigationTime       = 0;
@@ -2667,9 +3197,7 @@ public:
                   m_htf_lbs[cached].sweepLineTime = src.sweepLineTime;
                   break;
                  }
-               datetime structureTime = lbLogicHtf.EntryTriggerStructureTime(
-                                           m_htf_lbs[cached].isBullish,m_htf_lbs[cached].triggerType,
-                                           m_htf_lbs[cached].sweepLineTime,indHtf,msHtf,m_htf_time[new_i]);
+               datetime structureTime = lbLogicHtf.RegisteredQualificationTime(m_htf_lbs[cached].id,msHtf,m_htf_time[new_i]);
                if(structureTime <= 0)
                   continue;
                m_htf_lbs[cached].entryTriggerTime = m_htf_time[new_i];
@@ -2696,18 +3224,31 @@ public:
                   m_htf_lbs[cached].zoneLow              = src.zoneLow;
                   m_htf_lbs[cached].sweepLineTime        = src.sweepLineTime;
                   m_htf_lbs[cached].inducementOriginTime = src.inducementOriginTime;
+                  m_htf_lbs[cached].causalChochTime = src.causalChochTime;
                   m_htf_lbs[cached].nomenclature         = src.GetNomenclature(msHtf.tf_str());
                   break;
                  }
                if(!foundSource && m_htf_lbs[cached].sourceActive)
                  {
                   m_htf_lbs[cached].sourceActive = false;
+                  if(NearbyPending(cached))
+                    {
+                     bool physicallyMitigated=m_htf_lbs[cached].isMitigated;
+                     for(int z=0;z<lbLogicHtf.m_candidates.Total();z++)
+                       {
+                        CLiquidityBlock *source=(CLiquidityBlock*)lbLogicHtf.m_candidates.At(z);
+                        if(source!=NULL && source.id==m_htf_lbs[cached].id && source.isMitigated) physicallyMitigated=true;
+                       }
+                     if(CMarcoNearbyIndWait::KeepAfterRemoval(m_htf_lbs[cached].opposingWait,physicallyMitigated))
+                       { m_htf_lbs[cached].isMitigated=true; continue; }
+                    }
                   CTradeRejection::Retire(m_htf_lbs[cached].touchCount, m_htf_lbs[cached].isMitigated,
                                           m_htf_lbs[cached].mitigationTime, m_htf_time[new_i] + PeriodSeconds(m_tradeTF));
                   m_htf_lbs[cached].m1TouchTime = 0;
                   ZeroMemory(m_htf_lbs[cached].pivotEntry);
                   ZeroMemory(m_htf_lbs[cached].pivotWatch);
                   CMarcoIndEntryFilter::Reset(m_htf_lbs[cached].indWait);
+                  CMarcoOpposingLBEntryFilter::Reset(m_htf_lbs[cached].opposingLBWait);
                   m_htf_lbs[cached].m1PivotTime = 0;
                   m_htf_lbs[cached].m1PivotPrice = 0.0;
                   m_htf_lbs[cached].m1ConfirmTime = 0;
@@ -2716,6 +3257,7 @@ public:
                               TimeToString(m_htf_time[new_i] + PeriodSeconds(m_tradeTF), TIME_DATE|TIME_SECONDS));
                  }
               }
+            m_setupOpposingLBEntry.Capture(lbLogicHtf,msHtf,m_htf_time[new_i]+PeriodSeconds(m_tradeTF),m_htf_low[new_i],m_htf_high[new_i]);
             CaptureSetupIndContext(indHtf,msHtf,m_htf_time[new_i]+PeriodSeconds(m_tradeTF),m_htf_low[new_i],m_htf_high[new_i]);
             CaptureRejectionContext(msHtf, lbLogicHtf, indHtf, m_htf_time[new_i] + PeriodSeconds(m_tradeTF), m_htfRejection);
             AuditChochTouches(m_htf_time[new_i], m_htf_low[new_i], m_htf_high[new_i], m_htf_time[new_i] + PeriodSeconds(m_tradeTF), zzHtf, m_tradeTF, m_htfRejection);
@@ -2723,13 +3265,13 @@ public:
            }
         }
 
-      datetime ltfCurrent = iTime(m_symbol, m_tpTF, 0);
+      datetime ltfCurrent = g_marcoCalculations.BarTime(m_symbol, m_tpTF);
       datetime ltfFrom = (m_last_ltf_bar > 0) ? m_last_ltf_bar + 1 : m_historyStart;
-      if(ltfCurrent > ltfFrom && (m_entryTF != ENTRY_TF_M1 || m_last_ltf_bar == 0 ||
+      if(ltfCurrent > ltfFrom && (m_entryTF == ENTRY_TF_LB || m_last_ltf_bar == 0 ||
                                   m_last_ltf_bar + PeriodSeconds(m_tpTF) < ltfCurrent))
         {
          MqlRates ltfRates[];
-         int copied = CopyRates(m_symbol, m_tpTF, ltfFrom, ltfCurrent - 1, ltfRates);
+         int copied = g_marcoCalculations.Rates(m_symbol, m_tpTF, ltfFrom, ltfCurrent - 1, ltfRates);
          if(m_last_ltf_bar==0 && copied>0 && !CMarcoHistoryContext::HasPriorContext(ltfRates[0].time,GetSessionStartTime())) return;
          for(int r = 0; r < copied; r++)
            {
@@ -2771,7 +3313,7 @@ public:
      }
 
    //+------------------------------------------------------------------+
-   //| Active 1-Pip Vicinity & Opposite Candle Exit Engine              |
+   //| Active TP Vicinity & Opposite Candle Exit Engine              |
    //+------------------------------------------------------------------+
    void              CheckTPVicinityRejection(CTrade &trade, CWhatsAppAgent &wa, bool sendWaAlert)
      {
@@ -2785,7 +3327,6 @@ public:
 
       double pipSize = GetPipSize(m_symbol);
       if(pipSize <= 0.0) return;
-      double vicinityDistance = m_tpVicinityPips * pipSize;
       double bid = SymbolInfoDouble(m_symbol, SYMBOL_BID);
       double ask = SymbolInfoDouble(m_symbol, SYMBOL_ASK);
 
@@ -2801,6 +3342,8 @@ public:
          ulong  ticket  = pos.Ticket();
          double posTP   = pos.TakeProfit();
          double posOpen = pos.PriceOpen();
+         double vicinityDistance=0.0;
+         if(!CMarcoTPVicinity::Distance(m_tpVicinityPips,pipSize,posOpen,vicinityDistance)) continue;
 
          if(posTP <= 0.0)
             continue;
@@ -2808,7 +3351,7 @@ public:
          ENUM_POSITION_TYPE pType = pos.PositionType();
          string gvKey = "MIE_Vic_" + IntegerToString(ticket);
 
-         // 1. Arm Vicinity State when within X pips of TP
+         // 1. Arm Vicinity State within the configured price distance of TP
          bool isCurrentlyInVicinity = false;
          if(pType == POSITION_TYPE_BUY)
            {
@@ -2824,8 +3367,8 @@ public:
          if(isCurrentlyInVicinity && !GlobalVariableCheck(gvKey))
            {
             GlobalVariableSet(gvKey, (double)TimeCurrent());
-            PrintFormat("🎯 [TP VICINITY ARMED] %s Position #%I64u reached within %.1f pip of TP (TP: %.5f). Monitoring %s closed candle rejection...",
-                        m_symbol, ticket, m_tpVicinityPips, posTP, EnumToString(m_tpVicinityTF));
+            PrintFormat("🎯 [TP VICINITY ARMED] %s Position #%I64u reached within %.8f price units of TP (TP: %.5f). Monitoring %s closed candle rejection...",
+                        m_symbol, ticket, vicinityDistance, posTP, EnumToString(m_tpVicinityTF));
            }
 
          // 2. Check for Rejection on Candle Close
@@ -2890,8 +3433,36 @@ public:
         }
      }
 
-   void              ProcessLive(CTrade &trade, CWhatsAppAgent &wa, bool sendWaAlert, bool clusterStateReady)
+   string m_replacementSetup;
+
+   bool CandidatePositionsReady(bool isBull)
      {
+      MqlTick quote={}; bool opposite=false;
+      if(!SymbolInfoTick(m_symbol,quote) ||
+         !CMarcoQualifiedReversal::Ready(m_symbol,m_magic,isBull,quote,opposite)) return false;
+      CPositionInfo position;
+      for(int p=PositionsTotal()-1;p>=0;p--)
+        {
+         if(!position.SelectByIndex(p)) return false;
+         if(position.Symbol()!=m_symbol) continue;
+         bool same=position.PositionType()==(isBull ? POSITION_TYPE_BUY : POSITION_TYPE_SELL);
+         // Netting may replace a losing opposite, but must never merge a same-side plan.
+         if(same && AccountInfoInteger(ACCOUNT_MARGIN_MODE)!=ACCOUNT_MARGIN_MODE_RETAIL_HEDGING) return false;
+         if(!same || position.Magic()!=m_magic) continue;
+         double target=position.TakeProfit(); SMarcoLiveTPState state;
+         if(CMarcoLiveStagedTP::Load(m_magic,(ulong)PositionGetInteger(POSITION_IDENTIFIER),state))
+            target=state.plan.price[CMarcoStagedTP::Primary(state.plan)];
+         double direction=isBull ? 1.0 : -1.0;
+         if(CTradeRejection::Overlap(m_allowOverlappingTrades,direction*(target-position.PriceOpen()),
+                                    direction*(position.PriceCurrent()-position.PriceOpen()))) return false;
+        }
+      return true;
+     }
+
+   void              ProcessLive(CTrade &trade, CWhatsAppAgent &wa, bool sendWaAlert, bool clusterStateReady, bool replacementRecheck=false)
+     {
+      string replacementSetup=m_replacementSetup;
+      if(replacementRecheck || !CMarcoQualifiedReversal::Pending(m_symbol,m_magic)) m_replacementSetup="";
       if(GetPipSize(m_symbol) <= 0.0) return;
       UpdateLiveEngines();
       UpdateM1EntryEngine();
@@ -2899,75 +3470,26 @@ public:
                           AccountInfoInteger(ACCOUNT_TRADE_ALLOWED), AccountInfoInteger(ACCOUNT_TRADE_EXPERT),
                           TimeCurrent(), m_nextEntryAttempt) &&
                           m_historyStart>0 && m_last_htf_bar>0 && m_last_ltf_bar>0 &&
-                          m_last_entry_bar > 0 && m_last_entry_bar >= iTime(m_symbol, PERIOD_M1, 1);
-      if(AccountInfoInteger(ACCOUNT_MARGIN_MODE)!=ACCOUNT_MARGIN_MODE_RETAIL_HEDGING && PositionSelect(m_symbol))
-         entryAllowed=false; // Netting: never merge this plan with an existing symbol position.
-      // Rejection tracking continues while execution is temporarily blocked.
-
-
-      // =================================================================
-      // SYMBOL-LEVEL CONCURRENCY & 50% TP PROGRESS GUARD
-      // =================================================================
-      CPositionInfo livePos;
-      for(int p = PositionsTotal() - 1; p >= 0; p--)
-        {
-         if(livePos.SelectByIndex(p))
-           {
-            if(livePos.Symbol() == m_symbol && livePos.Magic() == m_magic)
-              {
-               if(!m_allowOverlappingTrades)
-                  entryAllowed = false;
-
-               double posOpen = livePos.PriceOpen();
-               double posTP   = livePos.TakeProfit();
-               SMarcoLiveTPState activePlan;
-               if(CMarcoLiveStagedTP::Load(m_magic,(ulong)PositionGetInteger(POSITION_IDENTIFIER),activePlan))
-                  posTP=activePlan.plan.price[CMarcoStagedTP::Primary(activePlan.plan)];
-               double posCur  = livePos.PriceCurrent();
-
-               if(livePos.PositionType() == POSITION_TYPE_BUY)
-                 {
-                  double tpDist = posTP - posOpen;
-                  if(tpDist <= 0.0)
-                     entryAllowed = false;
-
-                  double coveredDist = posCur - posOpen;
-                  if(CTradeRejection::Overlap(m_allowOverlappingTrades, tpDist, coveredDist))
-                     entryAllowed = false;
-                 }
-               else
-                  if(livePos.PositionType() == POSITION_TYPE_SELL)
-                    {
-                     double tpDist = posOpen - posTP;
-                     if(tpDist <= 0.0)
-                        entryAllowed = false;
-
-                     double coveredDist = posOpen - posCur;
-                     if(CTradeRejection::Overlap(m_allowOverlappingTrades, tpDist, coveredDist))
-                        entryAllowed = false;
-                    }
-              }
-           }
-        }
-
-      // Rejection tracking continues while execution is temporarily blocked.
+                          m_last_entry_bar > 0 && m_last_entry_bar >= iTime(m_symbol, EntryFrame(), 1);
+      // Direction-dependent concurrency is checked after the candidate's entry filters.
+      // Rejection tracking still runs while execution is temporarily blocked.
 
       double ask = SymbolInfoDouble(m_symbol, SYMBOL_ASK);
       double bid = SymbolInfoDouble(m_symbol, SYMBOL_BID);
       MqlTick scanTick = {};
-      if(m_entryTF == ENTRY_TF_M1)
+      if(m_entryTF != ENTRY_TF_LB)
         {
          if(!SymbolInfoTick(m_symbol, scanTick) || scanTick.bid <= 0.0 || scanTick.ask <= 0.0)
             return;
          bid = scanTick.bid;
          ask = scanTick.ask;
         }
-      if(m_entryTF != ENTRY_TF_M1 && !entryAllowed)
+      if(m_entryTF == ENTRY_TF_LB && !entryAllowed)
         {
          // Apply the new permanent guard without changing legacy retry/expiry behavior.
          AuditChochTouches(TimeCurrent(), bid, bid, TimeCurrent(), zzHtf, m_tradeTF, m_htfRejection);
          if(m1LBContext != NULL)
-            AuditChochTouches(TimeCurrent(), bid, bid, TimeCurrent(), zzEntry, PERIOD_M1, m1LBContext.rejectionHistory);
+            AuditChochTouches(TimeCurrent(), bid, bid, TimeCurrent(), zzEntry, EntryFrame(), m1LBContext.rejectionHistory);
          return;
         }
       int digits = (int)SymbolInfoInteger(m_symbol, SYMBOL_DIGITS);
@@ -2982,9 +3504,10 @@ public:
 
       for(int k = 0; k < m_htf_lb_count; k++)
         {
+         if(replacementSetup!="" && m_htf_lbs[k].id!=replacementSetup) continue;
          if(m_htf_lbs[k].entryTriggerTime <= 0)
             continue;
-         if(CTradeRejection::Used(m_htf_lbs[k].touchCount, m_htf_lbs[k].isMitigated))
+         if(EntryUnavailable(k))
             continue;
 
          // Strict 00:00:00 Daily Structural Creation Enforcement
@@ -3066,10 +3589,13 @@ public:
          string setupKey = m_symbol + "_" + setupNomenclature + "_" + TimeToString(m_htf_lbs[k].createdTime);
          if(HasTakenSetup(setupKey))
             continue;
+         int recoveryMode=g_marcoRecovery.Mode(m_symbol,(int)m_tradeTF,m_htf_lbs[k].id,eligibleTime,TimeCurrent(),m_htf_lbs[k].setupTouchTime);
+         if(recoveryMode<0) continue;
+         bool recovering=(recoveryMode==1);
 
          if(isBull)
            {
-            if(CTradeRejection::BoundaryBroken(true, bid, ask, zLow, zHigh, buffer))
+            if(!NearbyPending(k) && CTradeRejection::BoundaryBroken(true, bid, ask, zLow, zHigh, buffer))
               {
                m_htf_lbs[k].isMitigated = true;
                continue;
@@ -3077,29 +3603,32 @@ public:
            }
          else
            {
-            if(CTradeRejection::BoundaryBroken(false, bid, ask, zLow, zHigh, buffer))
+            if(!NearbyPending(k) && CTradeRejection::BoundaryBroken(false, bid, ask, zLow, zHigh, buffer))
               {
                m_htf_lbs[k].isMitigated = true;
                continue;
               }
            }
 
+            ObserveSetupTouch(k,scanTick.time,bid,bid,scanTick.time);
+            if(!SetupTouched(k,scanTick.time)) continue;
+            if(m_applyEntryPolicyToPreventionExits && !CaptureEntryMomentum(k,TimeCurrent())) continue;
             ObserveOpposingEntry(k,TimeCurrent(),bid,bid,TimeCurrent(),m_tradeTF);
-            ObserveOpposingEntry(k,TimeCurrent(),bid,bid,TimeCurrent(),PERIOD_M1);
+            ObserveOpposingEntry(k,TimeCurrent(),bid,bid,TimeCurrent(),EntryFrame());
             if(!m_htf_lbs[k].opposingWait.required && CMarcoPivotEntry::Enabled())
               {
                if(ObservePivotEntryRange(k,TimeCurrent(),bid,bid)) continue;
                datetime latestPivot=0,latestConfirmed=0; double latestPrice=0;
-               ZigZag* currentZZ=m_entryTF==ENTRY_TF_M1 ? zzEntry : zzHtf;
-               if(m_entryTF!=ENTRY_TF_M1 || m_htf_lbs[k].m1TouchTime>0)
-                  GetLatestEntryPivot(k,TimeCurrent(),currentZZ,m_entryTF==ENTRY_TF_M1,latestPivot,latestPrice,latestConfirmed);
+               ZigZag* currentZZ=m_entryTF != ENTRY_TF_LB ? zzEntry : zzHtf;
+               if(m_entryTF == ENTRY_TF_LB || m_htf_lbs[k].m1TouchTime>0)
+                  GetLatestEntryPivot(k,TimeCurrent(),currentZZ,m_entryTF != ENTRY_TF_LB,latestPivot,latestPrice,latestConfirmed);
               }
          if(CheckIndWaitBoundary(k,TimeCurrent(),bid,ask)) continue;
 
          ObserveRejectionTouch(k, TimeCurrent(), bid, bid, TimeCurrent(), m_tradeTF);
-         ObserveRejectionTouch(k, TimeCurrent(), bid, bid, TimeCurrent(), PERIOD_M1);
+         ObserveRejectionTouch(k, TimeCurrent(), bid, bid, TimeCurrent(), EntryFrame());
          if(CheckChochRejection(k, TimeCurrent(), zzHtf, m_tradeTF, m_htfRejection) ||
-            (m1LBContext != NULL && CheckChochRejection(k, TimeCurrent(), zzEntry, PERIOD_M1, m1LBContext.rejectionHistory))) continue;
+            (m1LBContext != NULL && CheckChochRejection(k, TimeCurrent(), zzEntry, EntryFrame(), m1LBContext.rejectionHistory))) continue;
          if(DeferToLowerTF(k,TimeCurrent())) continue;
          double firstPivotPrice = 0.0;
          datetime firstPivotTime = 0;
@@ -3112,25 +3641,27 @@ public:
            {
             if(!ResolveOpposingEntry(k,TimeCurrent(),isBull ? ask : bid,reversalEvent)) continue;
             firstPivotTime=reversalEvent.originTime; firstPivotPrice=reversalEvent.originPrice;
-            firstPivotConfirmTime=reversalEvent.available; pivotTouches=1; entryZigZag=zzEntry;
+            firstPivotConfirmTime=reversalEvent.available; pivotTouches=1;
+            entryZigZag=MomentumZigZag(m_htf_lbs[k].opposingWait);
            }
-         else if(m_entryTF == ENTRY_TF_M1)
+         else if(m_entryTF != ENTRY_TF_LB)
            {
             // Bid defines chart pivots in both directions; executable entry remains Ask/ Bid.
             ArmM1Entry(k, scanTick.time, bid, bid);
-            if(!GetM1EntryPivot(k, TimeCurrent(), firstPivotTime, firstPivotPrice, firstPivotConfirmTime))
+            bool pivotReady=recovering ? GetLatestEntryPivot(k,TimeCurrent(),zzEntry,true,firstPivotTime,firstPivotPrice,firstPivotConfirmTime) :
+                                         GetM1EntryPivot(k,TimeCurrent(),firstPivotTime,firstPivotPrice,firstPivotConfirmTime);
+            if(!pivotReady)
                continue;
-            if(!CMarcoPivotEntry::Prepare(m_htf_lbs[k].pivotEntry,m_symbol,PERIOD_M1,isBull,
+            if(!CMarcoPivotEntry::Prepare(m_htf_lbs[k].pivotEntry,m_symbol,EntryFrame(),isBull,
                                          firstPivotTime,firstPivotConfirmTime,TimeCurrent())) continue;
-            if(!CMarcoPivotEntry::Enabled() && !CTradeRejection::M1Expired(m_last_entry_bar,firstPivotConfirmTime) &&
+            if(!CMarcoPivotEntry::Enabled() && (recovering || !CTradeRejection::M1Expired(m_last_entry_bar,firstPivotConfirmTime,EntryFrame())) &&
                SkipIndEntryPrice(k,TimeCurrent(),isBull ? ask : bid)) continue;
             if(!CMarcoPivotEntry::Waiting(m_htf_lbs[k].pivotEntry) &&
-                  CTradeRejection::M1Expired(m_last_entry_bar, firstPivotConfirmTime))
+                  CTradeRejection::M1Expired(m_last_entry_bar, firstPivotConfirmTime,EntryFrame()) && !recovering)
               {
-               PrintFormat("[M1 ENTRY EXPIRED] %s %s LB=%s first_pivot=%s confirmed=%s; missed entry window, later pivots cannot re-arm this setup.",
-                           m_symbol,EnumToString(m_tradeTF),m_htf_lbs[k].id,
-                           TimeToString(firstPivotTime,TIME_DATE|TIME_SECONDS),TimeToString(firstPivotConfirmTime,TIME_DATE|TIME_SECONDS));
-               CTradeRejection::Consume(m_htf_lbs[k].touchCount, 1);
+               // Only the elapsed entry window is deferred. Every structural,
+               // valid-touch and prevention rejection remains authoritative.
+               g_marcoRecovery.Missed(m_symbol,(int)m_tradeTF,m_htf_lbs[k].id);
                continue;
               }
             pivotTouches = 1;
@@ -3143,14 +3674,14 @@ public:
                if(!GetLatestEntryPivot(k,TimeCurrent(),zzHtf,false,firstPivotTime,firstPivotPrice,firstPivotConfirmTime)) continue;
                pivotTouches=1;
               }
-            else if(CMarcoIndEntryFilter::Enabled() && m_htf_lbs[k].indWait.waiting)
+            else if(EntryZoneWaiting(k))
               {
                if(!GetSetupIndWaitPivot(k,TimeCurrent(),zzHtf,firstPivotTime,firstPivotPrice,firstPivotConfirmTime)) continue;
                pivotTouches=1;
               }
             else
                pivotTouches = CountTouchingPivots(isBull, zHigh, zLow, buffer,
-                                                   m_htf_lbs[k].entryTriggerTime, TimeCurrent(),
+                                                   SetupTouchPivotCutoff(k), TimeCurrent(),
                                                    zzHtf, firstPivotTime, firstPivotPrice, firstPivotConfirmTime);
 
             if(CTradeRejection::MultiplePivots(pivotTouches))
@@ -3159,7 +3690,7 @@ public:
                continue;
               }
 
-            if(m_requireZZConfirmation || CMarcoPivotEntry::Enabled() || (CMarcoIndEntryFilter::Enabled() && m_htf_lbs[k].indWait.waiting))
+            if(m_requireZZConfirmation || CMarcoPivotEntry::Enabled() || EntryZoneWaiting(k))
               {
                if(CTradeRejection::NeedsPivot(pivotTouches))
                   continue;
@@ -3171,9 +3702,9 @@ public:
                                            firstPivotTime,firstPivotConfirmTime,TimeCurrent())) continue;
 
                if(!CMarcoPivotEntry::Waiting(m_htf_lbs[k].pivotEntry) &&
-                  CTradeRejection::Expired(TimeCurrent(), firstPivotConfirmTime, PeriodSeconds(m_tradeTF)))
+                  CTradeRejection::Expired(TimeCurrent(), firstPivotConfirmTime, PeriodSeconds(m_tradeTF)) && !recovering)
                  {
-                  CTradeRejection::Consume(m_htf_lbs[k].touchCount, 1);
+                  g_marcoRecovery.Missed(m_symbol,(int)m_tradeTF,m_htf_lbs[k].id);
                   continue;
                  }
               }
@@ -3186,14 +3717,15 @@ public:
 
            }
 
+         if(recovering && !reversalEntry && firstPivotTime>0 && !RecoveryPivotCurrent(entryZigZag,firstPivotTime,firstPivotPrice)) continue;
          if(!reversalEntry && !CMarcoPivotEntry::Quote(m_htf_lbs[k].pivotEntry,isBull,bid)) continue;
 
-         if((reversalEntry || m_entryTF!=ENTRY_TF_M1) &&
+         if((reversalEntry || m_entryTF == ENTRY_TF_LB) &&
             (SkipIndPivot(k,firstPivotTime,firstPivotPrice,firstPivotConfirmTime) ||
              !IndEntryReady(k,firstPivotTime,firstPivotPrice,firstPivotConfirmTime,TimeCurrent()) ||
              SkipIndEntryPrice(k,TimeCurrent(),isBull ? ask : bid,firstPivotTime,firstPivotConfirmTime))) continue;
 
-         if(HasOppositePosition(isBull)) continue;
+         if(!CandidatePositionsReady(isBull)) continue;
          if(!entryAllowed || m_clusterSyncedBar==0)
             continue;
          // Opposing Leg Filter (Anti-Bait Trap Guard)
@@ -3208,17 +3740,17 @@ public:
          MqlTick entryTick = {};
          if(!SymbolInfoTick(m_symbol, entryTick) || entryTick.ask <= 0.0 || entryTick.bid <= 0.0)
             continue;
-         if(m_entryTF == ENTRY_TF_M1 && entryTick.time < firstPivotConfirmTime)
+         if(m_entryTF != ENTRY_TF_LB && entryTick.time < firstPivotConfirmTime)
             continue;
          ask = entryTick.ask;
          bid = entryTick.bid;
          if(!m_htf_lbs[k].opposingWait.required && CMarcoPivotEntry::Enabled())
            {
             MqlRates forming[];
-            if(CopyRates(m_symbol,PERIOD_M1,0,1,forming)!=1) continue;
+            if(CopyRates(m_symbol,EntryFrame(),0,1,forming)!=1) continue;
             // A candle may have closed while the scan was running. Let the next
             // engine update capture its pivot replacement before sending an order.
-            if(forming[0].time>m_last_entry_bar+PeriodSeconds(PERIOD_M1)) continue;
+            if(forming[0].time>m_last_entry_bar+PeriodSeconds(EntryFrame())) continue;
             if(ObservePivotEntryRange(k,forming[0].time,forming[0].low,forming[0].high) ||
                ObservePivotEntryRange(k,entryTick.time,bid,bid) ||
                m_htf_lbs[k].pivotWatch.invalid) continue;
@@ -3227,19 +3759,28 @@ public:
          if(reversalEntry)
            {
             MqlRates forming[];
-            if(CopyRates(m_symbol,PERIOD_M1,0,1,forming)!=1 || forming[0].time!=reversalEvent.available ||
+            if(CopyRates(m_symbol,EntryFrame(),0,1,forming)!=1 ||
+               forming[0].time!=CMarcoOpposingEntryWait::EntryAvailable(m_htf_lbs[k].opposingWait,reversalEvent) ||
                !ResolveOpposingEntry(k,entryTick.time,isBull ? ask : bid,reversalEvent)) continue;
            }
          double entryPx = isBull ? ask : bid;
          // The executable quote is refreshed after overlap checks; apply the same veto again.
          if(CheckIndWaitBoundary(k,entryTick.time,bid,ask) ||
             SkipIndEntryPrice(k,entryTick.time,entryPx,firstPivotTime,firstPivotConfirmTime)) continue;
+         // Same entry-only gate as replay, using this setup TF's closed history.
+         // Do not reserve a cluster or submit an order while the second
+         // adjacent structure after BSL/SSL is still missing or unconfirmed.
+         if(!lbLogicHtf.SetupSweepEntryReady(isBull,m_htf_lbs[k].triggerType,
+               m_htf_lbs[k].sweepLineTime,msHtf,entryTick.time-PeriodSeconds(m_tradeTF))) continue;
+         // IND origin CHoCH/BOS is excluded; input selects one or two additional structures.
+         if(!lbLogicHtf.SetupIndEntryReady(isBull,m_htf_lbs[k].triggerType,
+               m_htf_lbs[k].causalChochTime,msHtf,entryTick.time-PeriodSeconds(m_tradeTF),m_applySameRuleOnBothTypeOfLBs)) continue;
          double slPx    = 0.0;
 
          // Dynamic SL Placement, aligned outward to the broker's price grid.
          double slReference = ((reversalEntry || m_slLocation == SL_LOCATION_CONFIRM_PIVOT) && firstPivotPrice > 0.0) ?
                               firstPivotPrice : (isBull ? zLow : zHigh);
-         if(!CMarcoSymbolUnits::BufferedStop(m_symbol, slReference, m_slBufferPips, isBull, slPx)) continue;
+         if(!CMarcoSLBuffer::BufferedStop(m_symbol, slReference, m_slBufferPips, isBull, entryPx, slPx)) continue;
          if(CTradeRejection::InvalidSL(isBull, entryPx, slPx))
             continue;
          double riskDist = MathAbs(entryPx - slPx);
@@ -3247,15 +3788,16 @@ public:
             continue;
 
          SMarcoTPPlan plan;
-         double lbTP=FindOpposingLB_TP(isBull,entryPx,sessionStart,sessionEnd);
-         double indTP=FindOpposingIND_TP(isBull,entryPx,sessionStart,sessionEnd);
          double tpSpread=m_adjustTPForSpread ? MathMax(0.0,ask-bid) : 0.0;
          double tickSize=SymbolInfoDouble(m_symbol,SYMBOL_TRADE_TICK_SIZE);
+         double lbTP=FindOpposingLB_TP(isBull,entryPx,sessionStart,sessionEnd,riskDist,tpSpread,tickSize,digits);
+         double indTP=FindOpposingIND_TP(isBull,entryPx,sessionStart,sessionEnd,riskDist,tpSpread,tickSize,digits);
          if(!CMarcoStagedTP::Build(plan,isBull,entryPx,slPx,lbTP,indTP,m_fallbackRR,(int)m_tpPriority1,tpSpread,tickSize,digits)) continue;
          if(reversalEntry)
            {
             plan.reversalEntryEvent=reversalEvent.time;
-            PrintFormat("[M1 REVERSAL ENTRY READY] %s %s LB=%s CHoCH=%s swing=%s pivot=%.8f entry=%.8f SL=%.8f",
+            plan.reversalEntryTF=(int)CMarcoOpposingEntryWait::ConfirmationTF(m_htf_lbs[k].opposingWait);
+            PrintFormat("[REVERSAL ENTRY READY] %s %s LB=%s first_structure=%s protected_time=%s protected_price=%.8f entry=%.8f SL=%.8f",
                         m_symbol,EnumToString(m_tradeTF),m_htf_lbs[k].id,
                         TimeToString(reversalEvent.time,TIME_DATE|TIME_SECONDS),
                         TimeToString(reversalEvent.originTime,TIME_DATE|TIME_SECONDS),firstPivotPrice,entryPx,slPx);
@@ -3269,7 +3811,7 @@ public:
          double lots = 0.0;
          MqlTradeResult entryResult = {};
          datetime entryAttemptTime = TimeCurrent();
-         m_nextEntryAttempt = entryAttemptTime + 5;
+         // Set the retry clock only for the actual entry submission, not its close handoff.
          // Reserve durably BEFORE submission, under an exclusive account/symbol/day lock.
          // This also blocks duplicate entries from another chart while the broker responds.
          CMarcoLiveLBClusters clusterState;
@@ -3284,8 +3826,45 @@ public:
                         m_symbol,EnumToString(m_tradeTF),m_htf_lbs[k].id,clusterSource,TimeToString(clusterUsed,TIME_DATE|TIME_SECONDS));
             continue;
            }
+         // Final recovery veto: cannot authorize a restricted touch, override a
+         // later CHoCH's guards, or close an opposite position before approval.
+         if(recovering && !g_marcoRecovery.Ready(m_symbol,(int)m_tradeTF,m_htf_lbs[k].id,
+               isBull ? 1 : -1,entryTick,m_proxPips*pipSize)) continue;
+         // Nothing is closed until every strategy gate, cluster gate, and broker
+         // sizing/check has passed for the opposing candidate.
+         if(HasOppositePosition(isBull))
+           {
+            if(replacementRecheck || !CandidatePositionsReady(isBull)) continue;
+            MqlTradeRequest prepared={};
+            if(!PrepareCheckedEntry(isBull,entryPx,slPx,tpPx,setupKey,lots,entryResult,prepared,true)) continue;
+            if(recovering)
+              {
+               MqlTick checkedQuote={};
+               if(!SymbolInfoTick(m_symbol,checkedQuote) || (isBull ? checkedQuote.ask : checkedQuote.bid)!=entryPx ||
+                  !g_marcoRecovery.Permit(m_symbol,(int)m_tradeTF,m_htf_lbs[k].id,isBull ? 1 : -1,checkedQuote,m_proxPips*pipSize)) continue;
+              }
+            bool pending=false;
+            bool closed=CMarcoQualifiedReversal::Close(trade,m_symbol,m_magic,isBull,pending);
+            if(closed || pending) m_replacementSetup=m_htf_lbs[k].id;
+            clusterState.Close();
+            if(closed)
+              {
+               // No timer/candle wait. Refresh quote, filters, SL/TP and cash risk
+               // in this same callback before the opposite order is submitted.
+               ProcessLive(trade,wa,sendWaAlert,clusterStateReady,true);
+              }
+            return;
+           }
+         if(!CandidatePositionsReady(isBull)) continue;
+         m_replacementSetup="";
+         if(!recovering) m_nextEntryAttempt = entryAttemptTime + 5;
          if(!clusterState.book.Consume(m_symbol,(int)m_tradeTF,m_htf_lbs[k].id,entryAttemptTime) || !clusterState.Save()) continue;
-         bool entrySent=SendCheckedEntry(trade,isBull,entryPx,slPx,tpPx,setupKey,lots,entryResult);
+         bool recoverySubmitted=false;
+         bool entrySent=recovering ? SendRecoveryCheckedEntry(trade,isBull,entryPx,slPx,tpPx,setupKey,m_htf_lbs[k].id,lots,entryResult,recoverySubmitted) :
+                                    SendCheckedEntry(trade,isBull,entryPx,slPx,tpPx,setupKey,lots,entryResult);
+         if(recoverySubmitted) m_nextEntryAttempt=entryAttemptTime+5;
+         if(entrySent || CTradeRejection::ConsumeOrderResult(entryResult.retcode))
+            g_marcoRecovery.Entered(m_symbol,(int)m_tradeTF,m_htf_lbs[k].id);
          if(!entrySent && !CTradeRejection::ConsumeOrderResult(entryResult.retcode))
            {
             clusterState.book.ReleaseReservation(m_symbol,(int)m_tradeTF,m_htf_lbs[k].id,entryAttemptTime);
@@ -3311,6 +3890,16 @@ public:
          lots = entryResult.volume;
          riskDist = MathAbs(entryPx - slPx);
          CMarcoStagedTP::RebaseFill(plan,entryPx,m_fallbackRR,tpSpread,tickSize,digits);
+         // Slippage can turn a preflight 1R zone into a sub-1R partial.
+         // Re-select from the same currently-known zones using the actual fill.
+         if(m_fallbackRR!=1.0 && CMarcoStagedTP::ZoneTargetsBelowOneR(plan))
+           {
+            lbTP=FindOpposingLB_TP(isBull,entryPx,sessionStart,sessionEnd,riskDist,tpSpread,tickSize,digits);
+            indTP=FindOpposingIND_TP(isBull,entryPx,sessionStart,sessionEnd,riskDist,tpSpread,tickSize,digits);
+            if(!CMarcoStagedTP::RefreshEntryZoneTargets(plan,lbTP,indTP,m_fallbackRR,(int)m_tpPriority1,tpSpread,tickSize,digits))
+               Print("[TP PLAN ERROR] Could not refresh zone targets after the entry fill; existing broker protection retained.");
+           }
+         CMarcoStagedTP::FitLadderVolumes(plan,lots,SymbolInfoDouble(m_symbol,SYMBOL_VOLUME_STEP),SymbolInfoDouble(m_symbol,SYMBOL_VOLUME_MIN));
          tpPx=CMarcoStagedTP::Farthest(plan);
          double riskCash=0.0;
          if(OrderCalcProfit(isBull ? ORDER_TYPE_BUY : ORDER_TYPE_SELL,m_symbol,lots,entryPx,slPx,riskCash)) riskCash=MathAbs(riskCash);
@@ -3376,6 +3965,27 @@ class CMarcoLiveAutoEngine
 private:
    CMarcoLiveAutoInstance* m_instances[];
    int                     m_total_instances;
+   string m_groupSymbols[];
+   int m_groupFirst[],m_groupEnd[],m_instanceGroup[];
+   bool m_groupPrepared[],m_groupOK[];
+   void BuildSymbolGroups()
+     {
+      ArrayResize(m_groupSymbols,0); ArrayResize(m_groupFirst,0); ArrayResize(m_groupEnd,0);
+      ArrayResize(m_instanceGroup,m_total_instances);
+      for(int i=0;i<m_total_instances;i++)
+        {
+         int g=-1;
+         for(int n=0;n<ArraySize(m_groupSymbols);n++)
+            if(m_groupSymbols[n]==m_instances[i].m_symbol) { g=n; break; }
+         if(g<0)
+           {
+            g=ArraySize(m_groupSymbols); ArrayResize(m_groupSymbols,g+1); ArrayResize(m_groupFirst,g+1); ArrayResize(m_groupEnd,g+1);
+            m_groupSymbols[g]=m_instances[i].m_symbol; m_groupFirst[g]=i;
+           }
+         m_groupEnd[g]=i+1; m_instanceGroup[i]=g;
+        }
+      ArrayResize(m_groupPrepared,ArraySize(m_groupSymbols)); ArrayResize(m_groupOK,ArraySize(m_groupSymbols));
+     }
    CTrade                  m_trade;
    CWhatsAppAgent          m_wa;
    CPositionInfo           m_pos;
@@ -3443,6 +4053,7 @@ public:
 
    void              Deinit()
      {
+      g_marcoCalculations.Clear();
       for(int i = 0; i < m_total_instances; i++)
         {
          if(CheckPointer(m_instances[i]) == POINTER_DYNAMIC)
@@ -3655,7 +4266,8 @@ public:
                           bool adjustTPForSpread = true, bool enableVicinityExit = true,
                           double tpVicinityPips = 1.0, ENUM_TIMEFRAMES tpVicinityTF = PERIOD_M1,
                           ENUM_MARCO_ENTRY_TF entryTF = ENTRY_TF_LB,
-                          bool applyEntryPolicyToPreventionExits = false)
+                          bool applyEntryPolicyToPreventionExits = false,
+                          bool applySameRuleOnBothTypeOfLBs = false)
      {
       Deinit();
 
@@ -3707,7 +4319,7 @@ public:
                                       useFallbackTP, fallbackRR, m_priceDiff, m_blockLessRR, m_tpPriority1,
                                       m_allowOverlappingTrades, m_slLocation,
                                       m_adjustTPForSpread, m_enableVicinityExit, m_tpVicinityPips, m_tpVicinityTF, entryTF,
-                                      applyEntryPolicyToPreventionExits);
+                                      applyEntryPolicyToPreventionExits,applySameRuleOnBothTypeOfLBs);
             counter++;
            }
         }
@@ -3724,13 +4336,14 @@ public:
          if(m_tpPriority1 == TP_PRIORITY_FALLBACK)
             p1Str = "Fallback";
 
+      BuildSymbolGroups();
       string slStr = (m_slLocation == SL_LOCATION_CONFIRM_PIVOT) ? "Confirmation Pivot" : "LB Boundaries";
 
-      Print(StringFormat("🚀 Marcotrades LIVE Auto-Trader initialized with %d instances | Window: %s - %s | TP #1: %s | SL: %s | Spread TP: %s | Vicinity: %s (%.1f pips on %s)",
+      Print(StringFormat("🚀 Marcotrades LIVE Auto-Trader initialized with %d instances | Window: %s - %s | TP #1: %s | SL: %s | Spread TP: %s | Vicinity: %s (configured distance on %s)",
                   m_total_instances, m_startTime, m_endTime, p1Str, slStr,
                   m_adjustTPForSpread ? "ENABLED" : "DISABLED",
                   m_enableVicinityExit ? "ENABLED" : "DISABLED",
-                  m_tpVicinityPips, EnumToString(m_tpVicinityTF)));
+                  EnumToString(m_tpVicinityTF)));
      }
 
    datetime          GetDailyReportTime(datetime dayStart)
@@ -3821,10 +4434,14 @@ public:
 
    bool PrepareSymbolClusters(string symbol)
      {
+      int group=-1;
+      for(int g=0;g<ArraySize(m_groupSymbols);g++) if(m_groupSymbols[g]==symbol) { group=g; break; }
+      if(group<0) return false;
+      int first=m_groupFirst[group],end=m_groupEnd[group];
       datetime now=TimeCurrent(),day=CMarcoLBEntryClusters::Day(now);
       bool changed=false;
       // Update every setup TF for this symbol before any of them can enter.
-      for(int i=0;i<m_total_instances;i++)
+      for(int i=first;i<end;i++)
         {
          CMarcoLiveAutoInstance* inst=m_instances[i];
          if(inst.m_symbol!=symbol) continue;
@@ -3841,7 +4458,7 @@ public:
          for(int pass=0;pass<2;pass++)
            {
             if(pass==1) state.book.RetireCompleted();
-            for(int i=0;i<m_total_instances;i++)
+            for(int i=first;i<end;i++)
               {
                CMarcoLiveAutoInstance* inst=m_instances[i];
                if(inst.m_symbol==symbol) inst.ObserveEntryClusters(state.book,now,inst.lbLogicHtf,pass);
@@ -3851,10 +4468,10 @@ public:
         }
       // All TFs are updated before publishing; never let scan order select the HTF first.
       if(CMarcoLBTFPreference::Enabled())
-         for(int i=0;i<m_total_instances;i++)
+         for(int i=first;i<end;i++)
             if(m_instances[i].m_symbol==symbol)
                m_instances[i].ObserveTFPreferences(state.book,now,m_instances[i].lbLogicHtf);
-      for(int i=0;i<m_total_instances;i++)
+      for(int i=first;i<end;i++)
          if(m_instances[i].m_symbol==symbol)
            {
             m_instances[i].m_clusterSyncedBar=m_instances[i].m_last_htf_bar;
@@ -3865,6 +4482,7 @@ public:
 
    void              OnTick()
      {
+      g_marcoCalculations.BeginCycle();
       if(m_blockManual)
         {
          for(int p = PositionsTotal() - 1; p >= 0; p--)
@@ -3886,8 +4504,8 @@ public:
       for(int n=0;n<m_total_instances;n++)
          if(m_instances[n].ManageStagedTP(m_trade)) tpChanged=true;
       if(tpChanged) SaveDailyJournal(m_current_day_start);
-      string preparedSymbols[]; bool preparedOK[];
-      int scanCount = m_entryTF == ENTRY_TF_M1 ? m_total_instances : m_scanSpeed;
+      ArrayInitialize(m_groupPrepared,false); ArrayInitialize(m_groupOK,false);
+      int scanCount = m_entryTF != ENTRY_TF_LB ? m_total_instances : m_scanSpeed;
       while(processed < scanCount && m_total_instances > 0)
         {
          if(m_current_scan_idx >= m_total_instances)
@@ -3896,17 +4514,13 @@ public:
          int beforeTrades = ArraySize(m_instances[m_current_scan_idx].m_trades);
 
          string symbol=m_instances[m_current_scan_idx].m_symbol;
-         int prepared=-1;
-         for(int p=0;p<ArraySize(preparedSymbols);p++) if(preparedSymbols[p]==symbol) { prepared=p; break; }
-         if(prepared<0)
-           {
-            prepared=ArraySize(preparedSymbols); ArrayResize(preparedSymbols,prepared+1); ArrayResize(preparedOK,prepared+1);
-            preparedSymbols[prepared]=symbol; preparedOK[prepared]=PrepareSymbolClusters(symbol);
-           }
+         int prepared=m_instanceGroup[m_current_scan_idx];
+         if(!m_groupPrepared[prepared])
+           { m_groupPrepared[prepared]=true; m_groupOK[prepared]=PrepareSymbolClusters(symbol); }
          // 1. Process Live Scan & Signal Execution
-         m_instances[m_current_scan_idx].ProcessLive(m_trade, m_wa, m_sendWa,preparedOK[prepared]);
+         m_instances[m_current_scan_idx].ProcessLive(m_trade, m_wa, m_sendWa,m_groupOK[prepared]);
           if(m_instances[m_current_scan_idx].m_clusterSyncedBar==0)
-             preparedOK[prepared]=PrepareSymbolClusters(symbol);
+             m_groupOK[prepared]=PrepareSymbolClusters(symbol);
 
          // 2. Active 1-Pip Vicinity Rejection Exit Evaluation
          m_instances[m_current_scan_idx].CheckTPVicinityRejection(m_trade, m_wa, m_sendWa);
@@ -3944,6 +4558,19 @@ public:
         }
      }
 
+   void ResumeQualifiedReplacement(string symbol)
+     {
+      for(int i=0;i<m_total_instances;i++)
+        {
+         if(m_instances[i].m_symbol!=symbol || m_instances[i].m_replacementSetup=="") continue;
+         // Reconcile partial/uncertain broker fills before allowing another close.
+         for(int j=0;j<m_total_instances;j++)
+            if(m_instances[j].m_symbol==symbol) m_instances[j].ManageStagedTP(m_trade);
+         bool ready=PrepareSymbolClusters(symbol);
+         m_instances[i].ProcessLive(m_trade,m_wa,m_sendWa,ready);
+        }
+     }
+
    void              OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
      {
       if(trans.type == TRADE_TRANSACTION_DEAL_ADD)
@@ -3966,6 +4593,7 @@ public:
                   if(m_instances[i].m_symbol == sym)
                      m_instances[i].RecordClosedTrade(positionId, closeTime, closePrice, profit);
 
+               ResumeQualifiedReplacement(sym);
                SaveDailyJournal(m_current_day_start);
 
                if(m_sendWa)

@@ -6,6 +6,11 @@ ROOT=Path(__file__).resolve().parents[2]
 adapter=ROOT/'Tests/Marcotrades/replay_us30_context.py'
 env={'__file__':str(adapter)}
 exec(compile(adapter.read_text().split("main = r'''",1)[0],str(adapter),'exec'),env)
+env['mock']+=r'''
+struct MqlDateTime {int year,mon,day,hour,min,sec;};
+bool TimeToStruct(datetime t,MqlDateTime &v){time_t n=t;auto a=*gmtime(&n);v={a.tm_year+1900,a.tm_mon+1,a.tm_mday,a.tm_hour,a.tm_min,a.tm_sec};return true;}
+datetime StructToTime(MqlDateTime v){std::tm t{};t.tm_year=v.year-1900;t.tm_mon=v.mon-1;t.tm_mday=v.day;return std::mktime(&t);}
+'''
 main=r'''
 int checks=0;
 void check(bool ok){++checks;if(!ok){std::cerr<<"Failure "<<checks<<"\n";std::exit(1);}}
@@ -72,7 +77,7 @@ int main(){
 }
 '''
 visual=(ROOT/'Indicators/Custom/Marcotrades/liquiduity_block.mq5').read_text(encoding='utf-8-sig')
-loop=visual[visual.index('   for(int i = start; i < rates_total; i++)'):]
+loop=visual[visual.index('   for(int i = start; i < window_count; i++)'):]
 assert loop.index('if(is_last) continue;')<loop.index('ms.Update(')<loop.index('indLogic.Process(')
 out=ROOT/'Tests/Marcotrades/_review'
 cpp,exe=out/'ind_structure.cpp',out/'ind_structure.exe'

@@ -17,7 +17,7 @@ policy = policy[policy.index('enum ENUM_TRADE_REJECTION_ACTION'):policy.index('/
 
 
 def method(source, name):
-    start = re.search(r'   (?:void|bool)\s+' + name + r'\(', source).start()
+    start = re.search(r'   (?:void|bool|datetime)\s+' + name + r'\(', source).start()
     opening = source.index('{', start)
     depth = 1
     end = opening + 1
@@ -28,13 +28,14 @@ def method(source, name):
 
 
 methods = '\n'.join(method(live, name) for name in (
-    'CaptureM1PivotConfirmations', 'FeedM1EntryBar', 'ArmM1Entry', 'CheckIndWaitBoundary',
+    'SetupTouchPivotCutoff', 'SetupTouched', 'ObserveSetupTouch', 'CaptureM1PivotConfirmations', 'FeedM1EntryBar', 'ArmM1Entry', 'CheckIndWaitBoundary',
+    'CheckOpposingLBWaitBoundary', 'OpposingLBEntryReady', 'SkipOpposingLBPivot', 'SkipOpposingLBEntryPrice', 'EntryZoneWaiting',
     'CaptureSetupIndContext', 'IndEntryReady', 'SkipIndPivot', 'SkipIndEntryPrice', 'GetSetupIndWaitPivot',
     'DiscardPivotEntry', 'ObservePivotEntryRange', 'GetLatestEntryPivot', 'GetM1EntryPivot'))
 for pointer in ('zz', 'zzEntry', 'pv', 'first', 'current', 'm1LBContext', 'ind', 'ms', 'zone'):
     methods = methods.replace(pointer + '.', pointer + '->')
 # The live expiry decision is outside the feed method; retain its production policy.
-assert 'CTradeRejection::M1Expired(m_last_entry_bar, firstPivotConfirmTime)' in live
+assert 'CTradeRejection::M1Expired(m_last_entry_bar, firstPivotConfirmTime,EntryFrame())' in live
 assert 'ArmM1Entry(k, run_time[closed_i], run_low[closed_i], run_high[closed_i]);' in back
 assert 'ArmM1Entry(k, barTime, low, high);' in method(live, 'FeedM1EntryBar')
 
@@ -50,6 +51,7 @@ enum {PERIOD_CURRENT=0,PERIOD_M1=1,PERIOD_M5=5,ENTRY_TF_M1=1,ENTRY_TF_LB=0,
  SYMBOL_DIGITS=1,TIME_DATE=1,TIME_SECONDS=2,TRADE_RETCODE_DONE=10009,TRADE_RETCODE_DONE_PARTIAL=10010,
  TRADE_RETCODE_PLACED=10008,TRADE_RETCODE_TIMEOUT=10012};
 double MathMin(double a,double b){return std::min(a,b);}
+bool MathIsValidNumber(double x){return std::isfinite(x);}
 double MathMax(double a,double b){return std::max(a,b);}double MathAbs(double a){return std::abs(a);}
 double NormalizeDouble(double x,int d){double scale=std::pow(10.,d);return std::round(x*scale)/scale;}
 int PeriodSeconds(int tf){return tf*60;}int SymbolInfoInteger(string,int){return 2;}
@@ -70,11 +72,11 @@ template<class T>struct List {std::vector<T> values;int Total(){return values.si
 struct CInducementZone {string id;bool isBullish,isInducement,isMitigated;double zoneLow,zoneHigh;};
 struct CInducementLogic {List<CInducementZone*> m_zones;};
 struct CMarketStructure {List<string> all_event_names;List<datetime> all_event_times;};
-struct Context {CMarcoIndEntryFilter indEntry;int rejectionHistory=0;void Update(datetime,double,double,double,double,ZigZag*,double){}};
+struct Context {CMarcoOpposingLBEntryFilter opposingLBEntry;CMarcoIndEntryFilter indEntry;int rejectionHistory=0;void Update(datetime,double,double,double,double,ZigZag*,double){}};
 struct SLivePivotConfirmation {datetime pivotTime=0;double price=0;bool isHigh=false;datetime availableTime=0;};
 struct OpposingWait {bool required=false;};
-struct Zone {OpposingWait opposingWait{};SMarcoPivotWatch pivotWatch{};SMarcoPivotEntry pivotEntry{};SMarcoIndWait indWait{};string id="LB_BEAR_1794450000";bool isBullish=false,isMitigated=false;int touchCount=0;
- datetime confirmedTime=13*3600+5*60,entryTriggerTime=13*3600+5*60,m1TouchTime=0,m1ConfirmTime=0,m1PivotTime=0,mitigationTime=0;
+struct Zone {OpposingWait opposingWait{};SMarcoPivotWatch pivotWatch{};SMarcoPivotEntry pivotEntry{};SMarcoIndWait indWait{};SMarcoOpposingLBWait opposingLBWait{};string id="LB_BEAR_1794450000";bool sourceActive=true,isBullish=false,isMitigated=false;int touchCount=0;
+ datetime setupTouchSampleTime=0,setupTouchTime=0,confirmedTime=13*3600+5*60,entryTriggerTime=13*3600+5*60,m1TouchTime=0,m1ConfirmTime=0,m1PivotTime=0,mitigationTime=0;
  double zoneLow=7607.79,zoneHigh=7612.80,m1PivotPrice=0;};
 '''
 ind_policy = (root/'Include/Custom/Marcotrades/m1_ind_entry.mqh').read_text(encoding='utf-8-sig')
@@ -86,20 +88,40 @@ struct MqlRates {datetime time;double open,high,low,close;};
 int iBarShift(string,int,datetime,bool){return -1;}
 int CopyRates(string,int,int,int,std::vector<MqlRates>&){return 0;}
 '''
-mock = mock.replace('struct Context {',ind_policy+'\n'+pivot_adapter+pivot_policy+'\nstruct Context {')
+opposing_policy = (root/'Include/Custom/Marcotrades/opposing_lb_entry.mqh').read_text()
+opposing_policy = re.sub(r'^#include.*$', '', opposing_policy, flags=re.M)
+opposing_policy = re.sub(r'\b(\w+)\s+(\w+)\[\];',r'std::vector<\1> \2;',opposing_policy)
+for pointer in ('lbs','ms','lb'):
+    opposing_policy=opposing_policy.replace(pointer+'.',pointer+'->')
+opposing_types = '''
+struct CLiquidityBlock {string id;bool isBullish=false,isMitigated=false;double zoneLow=0,zoneHigh=0;};
+struct CLiquidityBlockLogic {List<CLiquidityBlock*> m_liquidity_blocks,m_exit_sources;};
+'''
+mock = mock.replace('struct Context {',opposing_types+opposing_policy+ind_policy+'\n'+pivot_adapter+pivot_policy+'\nstruct Context {')
 # These entry decisions must stay identical across the live and simulation engines.
-for name in ('CheckIndWaitBoundary','CaptureSetupIndContext','IndEntryReady','SkipIndPivot',
+for name in ('CheckOpposingLBWaitBoundary','OpposingLBEntryReady','SkipOpposingLBPivot','SkipOpposingLBEntryPrice','EntryZoneWaiting','CheckIndWaitBoundary','CaptureSetupIndContext','IndEntryReady','SkipIndPivot',
              'SkipIndEntryPrice','GetSetupIndWaitPivot','DiscardPivotEntry','ObservePivotEntryRange','GetLatestEntryPivot','GetM1EntryPivot'):
     assert method(live,name)==method(back,name), name
 prefix = mock + policy + r'''
 class Engine {public:
+ int entryFrame=1;int EntryFrame(){return entryFrame;}
+ // Nearby-IND holds are independently covered by run_nearby_ind_wait_tests.py.
+ bool NearbyPending(int){return false;}
+ bool ObserveNearbyInd(int,datetime){return true;}
+ bool EntryUnavailable(int k){return m_htf_lbs[k].touchCount>0 || m_htf_lbs[k].isMitigated;}
+ // These fixtures isolate M1/filter behavior after setup sequence readiness.
+ bool StackTouchAllowed(int,datetime,datetime){return true;} // Isolated policy; tested in run_lb_stack_tests.py.
+ bool SetupTouchSequenceReady(int,datetime){return true;}
+ void EnsureMomentumContexts(datetime){}
  string m_symbol="US500m";int m_entryTF=ENTRY_TF_M1,m_tradeTF=PERIOD_M5,m_entryBarCount=0,m_htf_lb_count=1;
  bool m_applyEntryPolicyToPreventionExits=false;double m_last_entry_close=0;
  void ObserveOpposingEntryBar(int,datetime,double,double,double,double){}
  void ObserveOpposingEntry(int,datetime,double,double,datetime,int){}
+ double filterSpread=0;double EntryFilterSpread(){return filterSpread;}
  double m_slBufferPips=50;datetime m_last_entry_bar=0;ZigZag zigzag;ZigZag* zzEntry=&zigzag;
  Context* m1LBContext=nullptr;std::vector<Zone> m_htf_lbs{Zone{}};
  CMarcoIndEntryFilter m_setupIndEntry;
+ CMarcoOpposingLBEntryFilter m_setupOpposingLBEntry;
  std::vector<SLivePivotConfirmation> m_m1PivotConfirmations,m_pivotConfirmations;bool opposing=false;
  double GetPipSize(string){return .10;}
  bool BlockM1OpposingLeg(int k,datetime now){if(!opposing)return false;
@@ -117,6 +139,9 @@ int main(){
   Engine e;Zone &z=e.m_htf_lbs[0];z.isBullish=buy;
   if(buy){z.zoneLow=7588;z.zoneHigh=7593;}
   double pivot=buy?7592.32:7608.48, outside=buy?7595:7604;
+  // Even a quote inside the former one-pip proximity allowance is not an LB touch.
+  double nearOnly=buy?z.zoneHigh+.05:z.zoneLow-.05;
+  e.ArmM1Entry(0,first,nearOnly,nearOnly);check(z.m1TouchTime==0);check(!e.SetupTouched(0,first));
   // Every sampled quote misses the wick. Closed candle range must still arm it.
   e.ArmM1Entry(0,first+55,outside,outside);check(z.m1TouchTime==0);
   feed(e,first,std::min(outside,pivot),std::max(outside,pivot));check(z.m1TouchTime==first);
@@ -160,7 +185,7 @@ int main(){
  for(bool buy:{false,true}) for(auto mode:{IND_ENTRY_OFF,IND_ENTRY_PIVOT,IND_ENTRY_PRICE,IND_ENTRY_EITHER}) {
   CMarcoIndEntryFilter::Configure(mode);
   Engine e; Context ctx;e.m1LBContext=&ctx;auto &z=e.m_htf_lbs[0];z.isBullish=buy;
-  z.zoneLow=90;z.zoneHigh=110;z.m1TouchTime=first;z.confirmedTime=first-600;z.entryTriggerTime=first-600;
+  z.zoneLow=90;z.zoneHigh=110;z.setupTouchTime=first;z.m1TouchTime=first;z.confirmedTime=first-600;z.entryTriggerTime=first-600;
   ctx.indEntry.Begin(94,106);ctx.indEntry.Zone("IND",buy,95,105,first-60);ctx.indEntry.End(first-60);
   Pivot a{!buy,{first,100}};e.zigzag.pivots.values.push_back(&a);e.CaptureM1PivotConfirmations(e.zzEntry,first+120);
   datetime pt=0,ct=0;double px=0;
@@ -199,7 +224,7 @@ int main(){
  for(bool buy:{false,true}){
   CMarcoIndEntryFilter::Configure(IND_ENTRY_EITHER);
   Engine e;Context ctx;e.m1LBContext=&ctx;auto &z=e.m_htf_lbs[0];z.isBullish=buy;
-  z.zoneLow=90;z.zoneHigh=110;z.m1TouchTime=first;z.confirmedTime=first-600;z.entryTriggerTime=first-600;
+  z.zoneLow=90;z.zoneHigh=110;z.setupTouchTime=first;z.m1TouchTime=first;z.confirmedTime=first-600;z.entryTriggerTime=first-600;
   ctx.indEntry.Begin(91,109);ctx.indEntry.Zone("SAME",buy,95,105,first-60);
   ctx.indEntry.Zone("OPPOSITE",!buy,90,110,first-60);ctx.indEntry.End(first-60);
   Pivot a{!buy,{first,buy?94.:106.}};e.zigzag.pivots.values.push_back(&a);e.CaptureM1PivotConfirmations(e.zzEntry,first+120);
@@ -212,7 +237,7 @@ int main(){
  for(bool buy:{false,true}){
   CMarcoIndEntryFilter::Configure(IND_ENTRY_PRICE);
   Engine e;Context ctx;e.m1LBContext=&ctx;auto &z=e.m_htf_lbs[0];z.isBullish=buy;
-  z.zoneLow=90;z.zoneHigh=110;z.m1TouchTime=first;z.confirmedTime=first-600;z.entryTriggerTime=first-600;
+  z.zoneLow=90;z.zoneHigh=110;z.setupTouchTime=first;z.m1TouchTime=first;z.confirmedTime=first-600;z.entryTriggerTime=first-600;
   ctx.indEntry.Begin(94,106);ctx.indEntry.Zone("IND",buy,95,105,first-60);ctx.indEntry.End(first-60);
   Pivot a{!buy,{first,100}};e.zigzag.pivots.values.push_back(&a);e.CaptureM1PivotConfirmations(e.zzEntry,first+120);
   datetime pt=0,ct=0;double px=0;
@@ -268,7 +293,7 @@ int main(){
  for(bool buy:{false,true}) for(auto mode:{IND_ENTRY_OFF,IND_ENTRY_PIVOT,IND_ENTRY_PRICE,IND_ENTRY_EITHER})
  for(int sources=0;sources<4;sources++) {
   CMarcoIndEntryFilter::Configure(mode);Engine e;Context ctx;e.m1LBContext=&ctx;
-  auto &z=e.m_htf_lbs[0];z.isBullish=buy;z.zoneLow=80;z.zoneHigh=120;
+  auto &z=e.m_htf_lbs[0];z.isBullish=buy;z.zoneLow=80;z.zoneHigh=120;z.setupTouchTime=1;
   e.m_setupIndEntry.Begin(90,110);ctx.indEntry.Begin(90,110);
   if(sources&1)e.m_setupIndEntry.Zone("SETUP",buy,95,105,120);
   if(sources&2)ctx.indEntry.Zone("ENTRY",buy,96,106,120);
@@ -285,7 +310,7 @@ int main(){
  }
  for(bool buy:{false,true}) {
   CMarcoIndEntryFilter::Configure(IND_ENTRY_EITHER);Engine e;Context ctx;e.m1LBContext=&ctx;
-  auto &z=e.m_htf_lbs[0];z.isBullish=buy;z.zoneLow=80;z.zoneHigh=120;
+  auto &z=e.m_htf_lbs[0];z.isBullish=buy;z.zoneLow=80;z.zoneHigh=120;z.setupTouchTime=1;
   // Actual setup snapshot ignores unqualified/mitigated zones and preserves availability.
   ctx.indEntry.Begin(90,110);ctx.indEntry.End(120);
   CInducementLogic ind;CMarketStructure ms;
@@ -326,7 +351,7 @@ int main(){
   check(e.CheckIndWaitBoundary(0,1200,buy?79:90,buy?110:121));check(z.isMitigated);
   // LB-entry waits must also detect a boundary-breaking wick between live scans.
   Engine wick;wick.m_entryTF=ENTRY_TF_LB;auto &wz=wick.m_htf_lbs[0];
-  wz.isBullish=buy;wz.zoneLow=80;wz.zoneHigh=120;wz.entryTriggerTime=60;
+  wz.isBullish=buy;wz.zoneLow=80;wz.zoneHigh=120;wz.entryTriggerTime=60;wz.setupTouchTime=600;
   CMarcoIndEntryFilter::Wait(wz.indWait,180,600,600,95,105);
   feed(wick,660,buy?79:90,buy?110:121);check(wz.isMitigated);
  }
@@ -335,7 +360,7 @@ int main(){
  CMarcoPivotEntry::Configure(ENTRY_PIVOT_CANDLE_EDGE);
  for(bool buy:{false,true})for(bool m1:{false,true}){
   Engine e;auto &z=e.m_htf_lbs[0];e.m_entryTF=m1?ENTRY_TF_M1:ENTRY_TF_LB;
-  z.isBullish=buy;z.entryTriggerTime=60;z.zoneLow=90;z.zoneHigh=110;z.m1TouchTime=600;
+  z.isBullish=buy;z.entryTriggerTime=60;z.zoneLow=90;z.zoneHigh=110;z.setupTouchTime=600;z.m1TouchTime=600;
   CMarcoIndEntryFilter::Configure(IND_ENTRY_OFF);
   double old=buy?96:104, revised=buy?95:105, newest=buy?94:106;
   Pivot prior{!buy,{480,buy?97.:103.}}, firstPivot{!buy,{600,old}}, replacement{!buy,{780,newest}};
@@ -376,7 +401,7 @@ int main(){
  // Fresh pivots remain subject to both setup-TF and entry-TF entry-price vetoes.
  for(bool buy:{false,true})for(bool setupZone:{false,true}){
   Engine e;Context ctx;e.m1LBContext=&ctx;auto &z=e.m_htf_lbs[0];
-  z.isBullish=buy;z.entryTriggerTime=60;z.zoneLow=80;z.zoneHigh=120;z.m1TouchTime=600;
+  z.isBullish=buy;z.entryTriggerTime=60;z.zoneLow=80;z.zoneHigh=120;z.setupTouchTime=1;z.setupTouchTime=600;z.m1TouchTime=600;
   CMarcoIndEntryFilter::Configure(IND_ENTRY_PRICE);
   Pivot a{!buy,{600,buy?90.:110.}},b{!buy,{780,buy?89.:111.}};
   e.zigzag.pivots.values={&a};e.m_m1PivotConfirmations={{600,a.end.price,!buy,720}};
@@ -393,7 +418,7 @@ int main(){
  // with ordinary entry TF set to the setup TF. Keep the supplied CHoCH pivot.
  for(bool buy:{false,true})for(int source:{0,1})for(int mode:{IND_ENTRY_PRICE,IND_ENTRY_PIVOT,IND_ENTRY_EITHER}){
   Engine e;Context ctx;e.m1LBContext=&ctx;e.m_entryTF=ENTRY_TF_LB;e.m_applyEntryPolicyToPreventionExits=true;
-  auto &z=e.m_htf_lbs[0];z.isBullish=buy;z.zoneLow=80;z.zoneHigh=120;z.opposingWait.required=true;
+  auto &z=e.m_htf_lbs[0];z.isBullish=buy;z.zoneLow=80;z.zoneHigh=120;z.setupTouchTime=1;z.opposingWait.required=true;
   auto &ind=source==0 ? e.m_setupIndEntry : ctx.indEntry;
   CMarcoIndEntryFilter::Configure((ENUM_MARCO_IND_ENTRY_FILTER)mode);
   ind.Begin(95,105);ind.Zone("special-ind",buy,95,105,240);ind.End(240);
@@ -403,6 +428,14 @@ int main(){
   if(mode!=IND_ENTRY_PIVOT){check(z.indWait.rejectedPivot==240);check(z.indWait.rejectedAvailable==360);}
  }
  CMarcoPivotEntry::Configure(ENTRY_AFTER_CONFIRMATION);
+ // Production feed records availability at the selected candle close.
+ for(int tf:{2,3,5}){
+  Engine e;e.entryFrame=tf;e.m_entryTF=tf;e.m_htf_lb_count=0;
+  Pivot pivot{true,{first,7608.48}};e.zigzag.pending=&pivot;
+  feed(e,first,7604,7609);
+  check(e.m_m1PivotConfirmations.size()==1);
+  check(e.m_m1PivotConfirmations[0].availableTime==first+tf*60);
+ }
  std::cout<<"PASS: "<<checks<<" M1/setup IND, waiting, first-pivot and expiry checks (both directions)\n";
 }
 '''
@@ -417,7 +450,7 @@ with tempfile.TemporaryDirectory(prefix='marco_m1_touch_') as directory:
     cpp.write_text(prefix + broken + cases, encoding='utf-8')
     subprocess.run([compiler, '-std=c++17', '-O2', str(cpp), '-o', str(binary)], check=True)
     result = subprocess.run([str(binary)], capture_output=True, text=True)
-    assert result.returncode != 0 and 'M1 touch failure 2' in result.stderr
+    assert result.returncode != 0 and 'M1 touch failure 4' in result.stderr
     print('PASS: old tick-only behavior reproduces the missed first touch')
     # Regression proof: the former frozen-pivot branch must fail replacement tests.
     broken = methods.replace('if(CMarcoPivotEntry::Enabled())\n         return GetLatestEntryPivot(k,now,zzEntry,true,pivotTime,pivotPrice,confirmTime);',

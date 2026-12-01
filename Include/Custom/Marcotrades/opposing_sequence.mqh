@@ -15,6 +15,12 @@ struct SMarcoSequenceSignal
 class CMarcoOpposingSequence
   {
 public:
+   static bool SeparateOrigin(const SRejectionEvent &first,const SRejectionEvent &next)
+     {
+      return first.available>0 && next.available>first.available && next.time>=first.available &&
+             next.originTime>=first.available && next.originTime<=next.time;
+     }
+
    static int Direction(string name)
      {
       if(name=="BL-BOS" || name=="BL-CHoCH" || name=="BSL-Swept") return 1;
@@ -67,6 +73,9 @@ public:
          if(!history.EventAt(i,now,event)) continue;
          if(event.time==first.time) stillOpposing=Direction(event.name)==-direction;
          if(event.time<=first.time || Direction(event.name)==0) continue;
+         // Overlapping like structures cannot complete the pair. An opposing
+         // interruption still cancels it, even when its own pivot overlaps.
+         if(Direction(event.name)==-direction && !SeparateOrigin(first,event)) continue;
          if(!found || event.time<next.time) { next=event; found=true; }
         }
       if(!stillOpposing || !found || next.available<=opened || next.time<=state.seen[slot] ||
@@ -106,16 +115,21 @@ public:
          int opposing=-direction;
          if(state.step==1)
            {
+            SRejectionEvent firstEvent; bool haveFirst=false;
             for(int i=0;i<history.EventCount();i++)
               {
                SRejectionEvent first;
-               if(history.EventAt(i,now,first) && first.time==state.firstEvent && Direction(first.name)!=opposing)
-                 { state.step=2; return result; }
+               if(history.EventAt(i,now,first) && first.time==state.firstEvent)
+                 {
+                  if(Direction(first.name)!=opposing) { state.step=2; return result; }
+                  firstEvent=first; haveFirst=true;
+                 }
               }
             // The next structural event must be adjacent on the SAME timeframe.
             // A return to the trade's direction cancels the outstanding second exit.
+            if(Direction(next.name)!=opposing) { state.step=2; return result; }
+            if(!haveFirst || !SeparateOrigin(firstEvent,next)) continue;
             state.step=2;
-            if(Direction(next.name)!=opposing) return result;
             result.profit=direction*(executionPrice-entry)>0;
             result.share=result.profit ? (state.firstProfit ? 0.25 : 0.0) : 1.0;
            }

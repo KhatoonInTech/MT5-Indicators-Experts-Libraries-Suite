@@ -39,6 +39,7 @@ bool MathIsValidNumber(double x){return std::isfinite(x);}
 double NormalizeDouble(double x,int n){double s=std::pow(10.,n);return std::round(x*s)/s;}
 template<class T>void ZeroMemory(T &v){v=T{};}
 string EnumToString(int x){return std::to_string(x);}
+string IntegerToString(int x){return std::to_string(x);}
 string TimeToString(datetime x,int){return std::to_string(x);}
 template<class...T>void PrintFormat(T...){}
 int checks=0;
@@ -101,7 +102,8 @@ int main(){
   CHECK(CMarcoPivotEntry::Bar(state,buy,open,105,95,close,fill,intra,hi,lo));
   CHECK(intra&&fill==100);
   SMarcoTPPlan plan{};double lastExit=0;
-  CHECK(CMarcoStagedTP::Build(plan,buy,fill,buy?98:102,0,0,10,2,0,.01,2));
+  // Single distant target isolates pre-entry clipping from fallback R ladders.
+  CHECK(CMarcoStagedTP::Build(plan,buy,fill,buy?98:102,buy?120:80,0,10,2,0,.01,2));
   CMarcoStagedTP::Bar(plan,180,fill,hi,lo,close,false,0,false,0,lastExit);
   CHECK(adverseAfter ? plan.remaining==0&&plan.realizedR==-1 : plan.remaining==1&&plan.realizedR==0);
  }

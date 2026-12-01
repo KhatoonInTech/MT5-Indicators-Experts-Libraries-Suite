@@ -10,6 +10,7 @@
 #define MARCOTRADES_INDUCEMENTS_MQH
 
 #include <Custom\Marcotrades\trade_rejection.mqh>
+#include <Custom\Marcotrades\calculation_context.mqh>
 #include <Custom\ZigZag\ZigZag.mqh>
 #include <Custom\ZigZag\market_structure.mqh>
 #include <Custom\General\mql_plotting.mqh>
@@ -110,6 +111,7 @@ private:
    bool              m_expandBounds;
 
    CArrayString      m_registered_keys;
+   CMarcoStringIndex m_registered_index;
    datetime          m_last_evaluated_pivot_time;
 
    int               FindBarIndexByTime(datetime targetTime, const datetime &time[], int rates_total)
@@ -174,7 +176,7 @@ public:
    void              ResetState()
      {
       m_zones.Clear();
-      m_registered_keys.Clear();
+      m_registered_keys.Clear(); m_registered_index.Clear();
       m_last_evaluated_pivot_time = 0;
      }
 
@@ -185,18 +187,16 @@ public:
 
    bool              IsKeyRegistered(string key)
      {
-      for(int i = 0; i < m_registered_keys.Total(); i++)
-        {
-         if(m_registered_keys.At(i) == key)
-            return true;
-        }
-      return false;
+      return m_registered_index.Contains(key);
      }
 
    // Registers zone with strict origin polarity and cluster suppression
    void              RegisterZone(string sType, bool isBull, double zHigh, double zLow, datetime zTime, int barIdx, ZigZag* zz, double pipSize)
      {
       if(zz != NULL && zTime < zz.zoneStartTime) return;
+      string key = sType + "_" + (isBull ? "BULL_" : "BEAR_") + IntegerToString((long)zTime);
+      if(IsKeyRegistered(key))
+         return;
       // 1. STRICT ORIGIN VALIDATION
       // Buyers' Inducement MUST strictly originate from a ZigZag Pivot LOW.
       // Sellers' Inducement MUST strictly originate from a ZigZag Pivot HIGH.
@@ -214,9 +214,6 @@ public:
            }
         }
 
-      string key = sType + "_" + (isBull ? "BULL_" : "BEAR_") + IntegerToString((long)zTime);
-      if(IsKeyRegistered(key))
-         return;
 
       double clusterTol = m_clusterTolerancePips * pipSize;
 
@@ -242,7 +239,7 @@ public:
                   existing.zoneHigh = MathMax(existing.zoneHigh, zHigh);
                   existing.zoneLow  = MathMin(existing.zoneLow, zLow);
                  }
-               m_registered_keys.Add(key); // Suppress candidate zone
+               m_registered_keys.Add(key); m_registered_index.Add(key); // Suppress candidate zone
                return;
               }
            }
@@ -259,7 +256,7 @@ public:
       zone.createdBarIndex = barIdx;
 
       m_zones.Add(zone);
-      m_registered_keys.Add(key);
+      m_registered_keys.Add(key); m_registered_index.Add(key);
      }
 
    // --- STEP 1: HARVEST DETECTED SMC ZONES ---
@@ -492,7 +489,9 @@ public:
 
    void QualifyZone(CInducementZone* zone, CMarketStructure* structure, datetime barTime, datetime knownAt)
      {
-      if(zone==NULL || zone.isInducement || zone.structureRejected ||
+      // Recognition must happen while the zone is still active. Confirmed
+      // pivots discovered after mitigation cannot create a historical IND.
+      if(zone==NULL || zone.isInducement || zone.structureRejected || zone.isMitigated ||
          zone.touchCount<MathMax(1,m_minTouches) || barTime<=zone.createdTime) return;
       zone.structureBefore=StructureDirection(structure,zone.createdTime,true);
       zone.structureAfter=StructureDirection(structure,barTime,false);

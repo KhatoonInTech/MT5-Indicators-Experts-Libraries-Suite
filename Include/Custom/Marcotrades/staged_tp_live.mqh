@@ -1,14 +1,22 @@
-﻿#ifndef MARCO_STAGED_TP_LIVE_MQH
+#ifndef MARCO_STAGED_TP_LIVE_MQH
 #define MARCO_STAGED_TP_LIVE_MQH
 #include <Trade\Trade.mqh>
 #include <Custom\Marcotrades\staged_tp.mqh>
+
+#define MARCO_TP_HALF MARCO_TP_CAPACITY
+#define MARCO_TP_FULL (MARCO_TP_CAPACITY+1)
+#define MARCO_TP_SEQUENCE (MARCO_TP_CAPACITY+2)
+#define MARCO_TP_SEQUENCE_FULL (MARCO_TP_CAPACITY+3)
+#define MARCO_TP_VICINITY (MARCO_TP_CAPACITY+4)
+#define MARCO_TP_GIVEBACK (2*MARCO_TP_CAPACITY+4)
+#define MARCO_TP_STATE_BYTES(count) (676+((count)-3)*52)
 
 struct SMarcoLiveTPState
   {
    SMarcoTPPlan plan;
    SMarcoExtensionState extension;
    double lots, riskCash;
-   int pendingStage; // 0..2 normal TP, 3..6 structure/sequence, 7..9 vicinity TP.
+   int pendingStage; // Normal stage indices or the disjoint MARCO_TP_* action codes.
    double pendingBefore, pendingVolume;
    ulong pendingOrder;
    datetime retryAt;
@@ -36,16 +44,17 @@ public:
      }
    static bool Save(long magic, ulong identifier, const SMarcoLiveTPState &state)
      {
+      if(state.plan.count<1 || state.plan.count>MARCO_TP_CAPACITY) return false;
       FolderCreate("marcotrades"); FolderCreate("marcotrades\\LiveEA");
       string path=Path(magic,identifier), temp=path+".tmp";
       int f=FileOpen(temp,FILE_WRITE|FILE_BIN|FILE_UNICODE);
       if(f==INVALID_HANDLE) return false;
-      FileWriteInteger(f,6); FileWriteInteger(f,state.plan.count); FileWriteInteger(f,state.plan.direction);
+      FileWriteInteger(f,10); FileWriteInteger(f,state.plan.count); FileWriteInteger(f,state.plan.direction);
       FileWriteDouble(f,state.plan.entry); FileWriteDouble(f,state.plan.initialSL);
       FileWriteDouble(f,state.plan.remaining); FileWriteDouble(f,state.plan.realizedR);
       FileWriteInteger(f,state.plan.breakeven ? 1 : 0);
       FileWriteDouble(f,state.lots); FileWriteDouble(f,state.riskCash);
-      for(int i=0;i<3;i++)
+      for(int i=0;i<state.plan.count;i++)
         {
          FileWriteInteger(f,state.plan.kind[i]);
          FileWriteDouble(f,state.plan.price[i]); FileWriteDouble(f,state.plan.fraction[i]);
@@ -78,8 +87,18 @@ public:
         }
       FileWriteLong(f,(long)state.plan.reversalEntryEvent);
       FileWriteInteger(f,state.plan.reversalEntryDone ? 1 : 0);
+      FileWriteInteger(f,state.plan.reversalEntryTF>0 ? state.plan.reversalEntryTF : (int)PERIOD_M1);
+      for(int i=2;i<MARCO_OPPOSING_TF_SLOTS;i++) FileWriteLong(f,(long)state.plan.sequence.seen[i]);
+      FileWriteInteger(f,state.plan.giveback.profitBooked ? 1 : 0);
+      FileWriteInteger(f,state.plan.giveback.armed ? 1 : 0);
+      FileWriteInteger(f,state.plan.giveback.done ? 1 : 0);
+      FileWriteInteger(f,state.plan.giveback.pending ? 1 : 0);
+      FileWriteDouble(f,state.plan.giveback.peakR); FileWriteDouble(f,state.plan.giveback.lastQuote);
+      FileWriteDouble(f,state.plan.giveback.closed); FileWriteDouble(f,state.plan.giveback.price);
+      FileWriteLong(f,(long)state.plan.giveback.quoteTime); FileWriteLong(f,(long)state.plan.giveback.confirmed);
+      FileWriteLong(f,(long)state.plan.giveback.time);
       FileFlush(f);
-      bool complete=FileTell(f)==(ulong)(448+keys*2);
+      bool complete=FileTell(f)==(ulong)(MARCO_TP_STATE_BYTES(state.plan.count)+keys*2);
       FileClose(f);
       return complete && FileMove(temp,0,path,FILE_REWRITE);
      }
@@ -90,13 +109,15 @@ public:
       if(f==INVALID_HANDLE) return false;
       ulong size=FileSize(f); int version=FileReadInteger(f);
       if(!((version==1 && size==256) || (version==2 && size==308) ||
-           (version==3 && size>=332 && size<=2000332) || ((version==4 || version==5) && size>=436 && size<=2000436) || (version==6 && size>=448 && size<=2000448))) { FileClose(f); return false; }
+           (version==3 && size>=332 && size<=2000332) || ((version==4 || version==5) && size>=436 && size<=2000436) || (version==6 && size>=448 && size<=2000448) || (version==7 && size>=452 && size<=2000452) || (version==8 && size>=604 && size<=2000604) || (version==9 && size>=676 && size<=2000676) || (version==10 && size>=MARCO_TP_STATE_BYTES(1) && size<=2000000+MARCO_TP_STATE_BYTES(MARCO_TP_CAPACITY)))) { FileClose(f); return false; }
       state.plan.count=FileReadInteger(f); state.plan.direction=FileReadInteger(f);
+      if(state.plan.count<1 || state.plan.count>(version>=10 ? MARCO_TP_CAPACITY : 3)) { FileClose(f); return false; }
+      if(version>=10 && size<(ulong)MARCO_TP_STATE_BYTES(state.plan.count)) { FileClose(f); return false; }
       state.plan.entry=FileReadDouble(f); state.plan.initialSL=FileReadDouble(f);
       state.plan.remaining=FileReadDouble(f); state.plan.realizedR=FileReadDouble(f);
       state.plan.breakeven=FileReadInteger(f)!=0;
       state.lots=FileReadDouble(f); state.riskCash=FileReadDouble(f);
-      for(int i=0;i<3;i++)
+      for(int i=0;i<(version>=10 ? state.plan.count : 3);i++)
         {
          state.plan.kind[i]=FileReadInteger(f);
          state.plan.price[i]=FileReadDouble(f); state.plan.fraction[i]=FileReadDouble(f);
@@ -120,7 +141,7 @@ public:
          state.plan.protectedSL=FileReadDouble(f); state.plan.extensionCount=FileReadInteger(f);
          state.plan.extensionTime=(datetime)FileReadLong(f);
          int keys=FileReadInteger(f);
-         if(keys<0 || keys>1000000 || size!=(ulong)((version>=6 ? 448 : (version>=4 ? 436 : 332))+keys*2)) { FileClose(f); return false; }
+         if(keys<0 || keys>1000000 || size!=(ulong)((version>=10 ? MARCO_TP_STATE_BYTES(state.plan.count) : version>=9 ? 676 : (version>=8 ? 604 : (version>=7 ? 452 : (version>=6 ? 448 : (version>=4 ? 436 : 332)))))+keys*2)) { FileClose(f); return false; }
          if(keys>0) state.extension.seen=FileReadString(f,keys);
          if(StringLen(state.extension.seen)!=keys) { FileClose(f); return false; }
         }
@@ -146,14 +167,57 @@ public:
         }
       if(version>=6)
         { state.plan.reversalEntryEvent=(datetime)FileReadLong(f); state.plan.reversalEntryDone=FileReadInteger(f)!=0; }
+      state.plan.reversalEntryTF=version>=7 ? FileReadInteger(f) : (int)PERIOD_M1;
+      // Old files never observed intermediate TFs: do not replay their old events.
+      for(int i=2;i<MARCO_OPPOSING_TF_SLOTS;i++)
+         state.plan.sequence.seen[i]=version>=8 ? (datetime)FileReadLong(f) : TimeCurrent();
+      if(version>=9)
+        {
+         state.plan.giveback.profitBooked=FileReadInteger(f)!=0;
+         state.plan.giveback.armed=FileReadInteger(f)!=0;
+         state.plan.giveback.done=FileReadInteger(f)!=0;
+         state.plan.giveback.pending=FileReadInteger(f)!=0;
+         state.plan.giveback.peakR=FileReadDouble(f); state.plan.giveback.lastQuote=FileReadDouble(f);
+         state.plan.giveback.closed=FileReadDouble(f); state.plan.giveback.price=FileReadDouble(f);
+         state.plan.giveback.quoteTime=(datetime)FileReadLong(f); state.plan.giveback.confirmed=(datetime)FileReadLong(f);
+         state.plan.giveback.time=(datetime)FileReadLong(f);
+        }
       FileClose(f);
-      bool valid=state.plan.count>=2 && state.plan.count<=3 && MathAbs(state.plan.direction)==1 && state.lots>0 &&
+      if(version<9)
+        {
+         // Check individual deals, not net realized P/L: earlier losses must
+         // not hide a later profitable partial when upgrading a running trade.
+         if(!HistorySelectByPosition(identifier)) state.plan.giveback.done=true;
+         else for(int i=0;i<HistoryDealsTotal();i++)
+           {
+            ulong deal=HistoryDealGetTicket(i);
+            long entry=HistoryDealGetInteger(deal,DEAL_ENTRY);
+            if((entry==DEAL_ENTRY_OUT || entry==DEAL_ENTRY_OUT_BY) && HistoryDealGetDouble(deal,DEAL_PROFIT)>0)
+               state.plan.giveback.profitBooked=true;
+           }
+        }
+      // Old files retain their frozen plans. Translate only persisted action IDs.
+      if(version<10)
+        {
+         if(state.plan.count<2 || state.plan.count>3) return false;
+         int old=state.pendingStage;
+         if(old==3) state.pendingStage=MARCO_TP_HALF;
+         else if(old==4) state.pendingStage=MARCO_TP_FULL;
+         else if(old==5) state.pendingStage=MARCO_TP_SEQUENCE;
+         else if(old==6) state.pendingStage=MARCO_TP_SEQUENCE_FULL;
+         else if(version>=5 && old>=7 && old<7+state.plan.count) state.pendingStage=MARCO_TP_VICINITY+old-7;
+         else if(version>=9 && old==10) state.pendingStage=MARCO_TP_GIVEBACK;
+         else if(old!=-1 && (old<0 || old>=state.plan.count)) return false;
+        }
+      bool valid=state.plan.count>=1 && state.plan.count<=MARCO_TP_CAPACITY && MathAbs(state.plan.direction)==1 && state.lots>0 &&
              (state.pendingStage==-1 || (state.pendingStage>=0 && state.pendingStage<state.plan.count) ||
-              state.pendingStage==3 || state.pendingStage==4 || state.pendingStage==5 || state.pendingStage==6 ||
-              (version>=5 && state.pendingStage>=7 && state.pendingStage<7+state.plan.count)) &&
+              state.pendingStage==MARCO_TP_HALF || state.pendingStage==MARCO_TP_FULL ||
+              state.pendingStage==MARCO_TP_SEQUENCE || state.pendingStage==MARCO_TP_SEQUENCE_FULL ||
+              (state.pendingStage>=MARCO_TP_VICINITY && state.pendingStage<MARCO_TP_VICINITY+state.plan.count) ||
+              state.pendingStage==MARCO_TP_GIVEBACK) &&
              state.structureAction>=0 && state.structureAction<=2 && state.plan.sequence.step>=0 && state.plan.sequence.step<=2 &&
              (!state.plan.sequence.pending || (state.plan.sequence.step>0 && state.plan.sequence.share>0 && state.plan.sequence.share<=1));
-      return valid && (version>=6 || Save(magic,identifier,state));
+      return valid && (version>=10 || Save(magic,identifier,state));
      }
 
    static void Breakeven(CTrade &trade, ulong identifier, const SMarcoLiveTPState &state)
@@ -188,24 +252,28 @@ public:
 
    static void RecordFill(SMarcoLiveTPState &state, int stage, double lots, double price, string symbol)
      {
-      if(stage>=7)
-         CMarcoStagedTP::Exit(state.plan,stage-7,lots/state.lots,price,TimeCurrent(),false);
-      else if(stage>=5)
+      if(stage==MARCO_TP_GIVEBACK)
+         CMarcoStagedTP::GivebackFill(state.plan,lots,price,TimeCurrent(),state.lots,
+                                    SymbolInfoDouble(symbol,SYMBOL_VOLUME_STEP),SymbolInfoDouble(symbol,SYMBOL_VOLUME_MIN));
+      else if(stage>=MARCO_TP_VICINITY)
+         CMarcoStagedTP::Exit(state.plan,stage-MARCO_TP_VICINITY,lots/state.lots,price,TimeCurrent(),false);
+      else if(stage>=MARCO_TP_SEQUENCE)
         {
          CMarcoStagedTP::SequenceFill(state.plan,lots,price,TimeCurrent(),state.lots,
                                     SymbolInfoDouble(symbol,SYMBOL_VOLUME_STEP),SymbolInfoDouble(symbol,SYMBOL_VOLUME_MIN));
         }
-      else if(stage>=3)
+      else if(stage>=MARCO_TP_HALF)
         {
-         CMarcoStagedTP::StructureExit(state.plan,stage==4,lots/state.lots,price,TimeCurrent(),
+         CMarcoStagedTP::StructureExit(state.plan,stage==MARCO_TP_FULL,lots/state.lots,price,TimeCurrent(),
                                       state.lots,SymbolInfoDouble(symbol,SYMBOL_VOLUME_STEP),SymbolInfoDouble(symbol,SYMBOL_VOLUME_MIN));
-         if(stage==4 || state.structureAction==1) state.structureAction=0;
+         if(stage==MARCO_TP_FULL || state.structureAction==1) state.structureAction=0;
         }
       else CMarcoStagedTP::Exit(state.plan,stage,lots/state.lots,price,TimeCurrent());
      }
 
    static bool Manage(CTrade &trade, long magic, ulong identifier, string symbol,
-                      bool useVicinity, double vicinityDistance, ENUM_TIMEFRAMES vicinityTF, int structureAction=0)
+                      bool useVicinity, double vicinityDistance, ENUM_TIMEFRAMES vicinityTF, int structureAction=0,
+                      double fallbackRR=0)
      {
       SMarcoLiveTPState state;
       if(!Load(magic,identifier,state)) return false; // Legacy positions retain legacy handling.
@@ -248,6 +316,17 @@ public:
       Breakeven(trade,identifier,state);
       // Do not allocate another strategy's/manual additions or unexplained reductions.
       if(MathAbs(volume-state.lots*state.plan.remaining)>step*0.1) return changed;
+      if(fallbackRR>0 && CMarcoStagedTP::GivebackEligible(state.plan) &&
+         (tick.time!=state.plan.giveback.quoteTime || price!=state.plan.giveback.lastQuote))
+        {
+         CMarcoStagedTP::GivebackTick(state.plan,tick.time,price,fallbackRR,PeriodSeconds(vicinityTF));
+         if(!Save(magic,identifier,state)) return changed;
+        }
+      if(state.plan.giveback.pending && !CMarcoStagedTP::GivebackProfitable(state.plan,price))
+        {
+         state.plan.giveback.pending=false;
+         if(!Save(magic,identifier,state)) return changed;
+        }
       if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED) ||
          !AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) || !AccountInfoInteger(ACCOUNT_TRADE_EXPERT)) return changed;
       if(TimeCurrent()<state.retryAt) return changed;
@@ -268,10 +347,10 @@ public:
         }
       for(int n=0;n<state.plan.count+1 && state.plan.remaining>1e-9;n++)
         {
-         int stage=state.structureAction>0 ? (state.structureAction==2 ? 4 : 3) :
-                   (state.plan.sequence.pending ? (state.plan.sequence.share>=1 ? 6 : 5) : CMarcoStagedTP::Next(state.plan));
+         int stage=state.structureAction>0 ? (state.structureAction==2 ? MARCO_TP_FULL : MARCO_TP_HALF) :
+                   (state.plan.sequence.pending ? (state.plan.sequence.share>=1 ? MARCO_TP_SEQUENCE_FULL : MARCO_TP_SEQUENCE) : CMarcoStagedTP::Next(state.plan));
          if(stage<0) break;
-         bool structural=stage>=3;
+         bool structural=stage>=MARCO_TP_HALF;
          bool hit=structural;
          bool vicinityExit=false;
          if(!structural) hit=state.plan.direction*(price-state.plan.price[stage])>=0;
@@ -289,26 +368,38 @@ public:
                vicinityExit=hit;
              }
            }
+         // Existing exits get first refusal on this tick. A winning fill cancels
+         // giveback; a losing/BE fill leaves it eligible for the remaining lots.
+         if(!hit && CMarcoStagedTP::GivebackReady(state.plan,price,tick.time))
+           { stage=MARCO_TP_GIVEBACK; structural=true; hit=true; vicinityExit=false; }
          if(!hit) break;
          ticket=Select(identifier); if(ticket==0) break;
          volume=PositionGetDouble(POSITION_VOLUME);
          double closeLots=volume;
-         if(stage>=5)
+         if(stage==MARCO_TP_GIVEBACK) closeLots=CMarcoStagedTP::HalfLots(volume,step,SymbolInfoDouble(symbol,SYMBOL_VOLUME_MIN));
+         else if(stage>=MARCO_TP_SEQUENCE)
            {
             if(state.plan.sequence.requestedLots<=0)
-               state.plan.sequence.requestedLots=stage==6 ? volume : CMarcoStagedTP::PartialLots(volume,state.plan.sequence.share,step,SymbolInfoDouble(symbol,SYMBOL_VOLUME_MIN));
+               state.plan.sequence.requestedLots=stage==MARCO_TP_SEQUENCE_FULL ? volume : CMarcoStagedTP::PartialLots(volume,state.plan.sequence.share,step,SymbolInfoDouble(symbol,SYMBOL_VOLUME_MIN));
             closeLots=state.plan.sequence.requestedLots;
            }
-         else if(stage==3) closeLots=CMarcoStagedTP::HalfLots(volume,step,SymbolInfoDouble(symbol,SYMBOL_VOLUME_MIN));
-         else if(stage<3) closeLots=NormalizeDouble(state.lots*(state.plan.fraction[stage]-state.plan.closed[stage]),8);
-         if(stage==3 && closeLots<=0)
+         else if(stage==MARCO_TP_HALF) closeLots=CMarcoStagedTP::HalfLots(volume,step,SymbolInfoDouble(symbol,SYMBOL_VOLUME_MIN));
+         else if(stage<MARCO_TP_HALF) closeLots=NormalizeDouble(state.lots*(state.plan.fraction[stage]-state.plan.closed[stage]),8);
+         if(stage==MARCO_TP_HALF && closeLots<=0)
            {
             PrintFormat("[CHOCH EXIT] %s #%I64u: remaining %.8f lots cannot be halved on broker lot grid; existing exits retained.",symbol,identifier,volume);
             state.plan.structureTime[0]=TimeCurrent(); state.structureAction=0;
             if(!Save(magic,identifier,state)) return changed;
             continue;
            }
-         if(stage>=5 && closeLots<=0)
+         if(stage==MARCO_TP_GIVEBACK && closeLots<=0)
+           {
+            PrintFormat("[PROFIT GIVEBACK SKIPPED] %s #%I64u: remaining %.8f lots cannot be halved on broker lot grid.",symbol,identifier,volume);
+            state.plan.giveback.done=true; state.plan.giveback.pending=false;
+            if(!Save(magic,identifier,state)) return changed;
+            continue;
+           }
+         if(stage>=MARCO_TP_SEQUENCE && stage!=MARCO_TP_GIVEBACK && closeLots<=0)
            {
             PrintFormat("[OPPOSING SEQUENCE SKIPPED] %s #%I64u step=%d: requested share cannot fit broker lot grid.",symbol,identifier,state.plan.sequence.step);
             state.plan.sequence.pending=false;
@@ -321,13 +412,28 @@ public:
          request.type=state.plan.direction==1 ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
          request.price=price; request.volume=closeLots; request.deviation=10;
          request.type_filling=ORDER_FILLING_FOK;
-         request.comment=stage>=5 ? "OPP SEQ "+IntegerToString(state.plan.sequence.step) :
-                         (structural ? (stage==4 ? "CHOCH FULL" : "CHOCH HALF") : "MTP"+IntegerToString(stage));
+         request.comment=stage==MARCO_TP_GIVEBACK ? "1R GIVEBACK HALF" : (stage>=MARCO_TP_SEQUENCE ? "OPP SEQ "+IntegerToString(state.plan.sequence.step) :
+                         (structural ? (stage==MARCO_TP_FULL ? "CHOCH FULL" : "CHOCH HALF") : "MTP"+IntegerToString(stage)));
          if(!OrderCheck(request,check) || (check.retcode!=TRADE_RETCODE_DONE && check.retcode!=0))
            { state.retryAt=TimeCurrent()+5; Save(magic,identifier,state); break; }
-         state.pendingStage=vicinityExit ? stage+7 : stage;
+         state.pendingStage=vicinityExit ? stage+MARCO_TP_VICINITY : stage;
          state.pendingBefore=volume; state.pendingVolume=closeLots; state.pendingOrder=0;
          if(!Save(magic,identifier,state)) break;
+         if(stage==MARCO_TP_GIVEBACK)
+           {
+            // OrderCheck/persistence may take time. Recheck the executable side
+            // immediately before submission, without changing other exit rules.
+            MqlTick executionTick={};
+            bool quoted=SymbolInfoTick(symbol,executionTick);
+            double executionPrice=state.plan.direction==1 ? executionTick.bid : executionTick.ask;
+            if(!quoted || !CMarcoStagedTP::GivebackReady(state.plan,executionPrice,executionTick.time))
+              {
+               state.pendingStage=-1; state.pendingOrder=0;
+               Save(magic,identifier,state);
+               break;
+              }
+            request.price=executionPrice;
+           }
          trade.SetAsyncMode(false);
          bool sent=trade.OrderSend(request,result);
          state.pendingOrder=result.order;
@@ -335,11 +441,15 @@ public:
            {
             RecordFill(state,state.pendingStage,result.volume,result.price,symbol);
             state.pendingStage=-1; state.pendingOrder=0;
-            if(stage>=5)
+            if(stage==MARCO_TP_GIVEBACK)
+               PrintFormat("[PROFIT GIVEBACK FILLED] %s #%I64u: peak=%.8fR confirmed=%I64d closed=%.8f price=%.8f remaining=%.8f",
+                           symbol,identifier,state.plan.giveback.peakR,(long)state.plan.giveback.confirmed,
+                           result.volume,result.price,state.lots*state.plan.remaining);
+            else if(stage>=MARCO_TP_SEQUENCE)
                PrintFormat("[OPPOSING SEQUENCE FILLED] %s #%I64u step=%d: closed %.8f lots at %.8f remaining=%.8f",
                            symbol,identifier,state.plan.sequence.step,result.volume,result.price,state.lots*state.plan.remaining);
             else if(structural)
-               PrintFormat("[CHOCH EXIT FILLED] %s #%I64u %s: closed %.8f lots at %.8f",symbol,identifier,stage==4 ? "FULL" : "HALF + BE",result.volume,result.price);
+               PrintFormat("[CHOCH EXIT FILLED] %s #%I64u %s: closed %.8f lots at %.8f",symbol,identifier,stage==MARCO_TP_FULL ? "FULL" : "HALF + BE",result.volume,result.price);
             else
                PrintFormat("[PARTIAL TP] %s #%I64u %s: closed %.8f lots of original %.8f; stop=%.8f BE_requested=%s",
                            symbol,identifier,CMarcoStagedTP::Name(state.plan.kind[stage]),result.volume,state.lots,

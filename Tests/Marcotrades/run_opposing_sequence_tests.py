@@ -3,6 +3,7 @@ from pathlib import Path
 import re, subprocess
 root=Path(__file__).resolve().parents[2]
 parts=[(root/'Tests/Marcotrades/staged_tp_mocks.cpp').read_text()]
+parts[0]=parts[0].replace('int PeriodSeconds(int){return 60;}','int PeriodSeconds(int tf){return tf*60;}')
 parts.append(r'''
 using uint=unsigned int;
 enum {PERIOD_CURRENT=0,PERIOD_M1=1,PERIOD_M3=3,TIME_DATE=1,TIME_SECONDS=2};
@@ -18,23 +19,40 @@ for name in ('trade_rejection.mqh','staged_tp.mqh','opposing_sequence.mqh','oppo
     source=re.sub(r'\blong\b','long long',source)
     source=re.sub(r'\b(\w+)\s+(\w+)\[\];',r'std::vector<\1> \2;',source)
     parts.append(source)
-parts.append('enum {ENTRY_TF_M1=1, ENTRY_TF_LB=2}; struct EntryContext { CTradeRejectionHistory rawExitHistory; };')
+parts.append(r'''
+enum {ENTRY_TF_M1=1, ENTRY_TF_LB=0}; struct EntryContext { CTradeRejectionHistory rawExitHistory; };
+template<class T>T* GetPointer(T &v){return &v;}
+struct ZigZag;
+struct CMarcoMomentumContext {int tf=2; CTradeRejectionHistory history; ZigZag *zz=nullptr;};
+struct CMarcoMomentumContexts {
+ std::vector<CMarcoMomentumContext*> v;bool available=true;
+ int Count(){return v.size();} CMarcoMomentumContext* At(int i){return v.at(i);}
+ CMarcoMomentumContext* Find(int tf){for(auto c:v)if(c->tf==tf)return c;return nullptr;}
+ bool Advance(datetime){return available;}
+};
+''')
 for name,cls in [('marco_live_auto.mqh','LiveObserver'),('marco_backtest.mqh','BacktestObserver')]:
     source=(root/'Include/Custom/Marcotrades'/name).read_text(encoding='utf-8-sig')
-    start=source.index('   SMarcoSequenceSignal ObserveOpposingSequence(')
-    body=source.index('{',start);end=body+1;depth=1
-    while depth:
-        depth+=(source[end]=='{')-(source[end]=='}');end+=1
-    method=source[start:end].replace('m1LBContext.rawExitHistory','m1LBContext->rawExitHistory')
-    parts.append('class '+cls+' { public: int m_entryTF=ENTRY_TF_M1,m_tradeTF=PERIOD_M3; EntryContext *m1LBContext=nullptr; CTradeRejectionHistory m_htfRawExit;\n'+method+'\n};')
+    methods=[]
+    for signature in ('   CTradeRejectionHistory *MomentumHistory(', '   bool FailedMomentumEntry(', '   CTradeRejectionHistory *OpposingExitHistory(', '   SMarcoSequenceSignal ObserveOpposingSequence('):
+        start=source.index(signature)
+        body=source.index('{',start);end=body+1;depth=1
+        while depth:
+            depth+=(source[end]=='{')-(source[end]=='}');end+=1
+        method=source[start:end].replace('m1LBContext.','m1LBContext->').replace('context.history','context->history').replace('context.tf','context->tf')
+        method=method.replace('::FailedEntry(history,','::FailedEntry(*history,')
+        method=method.replace('::PreEntryContinuation(history,','::PreEntryContinuation(*history,').replace('::Advance(history,','::Advance(*history,')
+        methods.append(method)
+    parts.append('class '+cls+' { public: int m_entryTF=ENTRY_TF_M1,m_tradeTF=PERIOD_M3; int EntryFrame(){return m_entryTF==ENTRY_TF_LB ? m_tradeTF : m_entryTF;} EntryContext *m1LBContext=nullptr; CTradeRejectionHistory m_htfRawExit; CMarcoMomentumContexts m_momentumContexts;\n'+'\n'.join(methods)+'\n};')
 parts.append(r'''
 int checks=0;
 void check(bool v){++checks;if(!v){std::cerr<<"Failed check "<<checks<<"\n";abort();}}
-void eq(double a,double b){check(std::abs(a-b)<1e-8);}
+void eqAt(double a,double b,int line){if(std::abs(a-b)>=1e-8)std::cerr<<"line="<<line<<" actual="<<a<<" expected="<<b<<"\n";check(std::abs(a-b)<1e-8);}
+#define eq(a,b) eqAt(a,b,__LINE__)
 SMarcoTPPlan plan(int d){SMarcoTPPlan p;check(CMarcoStagedTP::Build(p,d==1,100,100-d*10,100+d*20,100+d*30,1,2,0,.01,2));return p;}
 void event(CTradeRejectionHistory &h,int d,int t,string name=""){
  if(name=="") name=d==1?"BR-CHoCH":"BL-CHoCH";
- h.Observe(name,t,t+60,150,105,105);
+ h.Observe(name,t,t+60,t==200?150:t-20,105,105);
 }
 void source(CTradeRejectionHistory &h,int d,int available=260){
  h.BeginZones();h.Zone("raw-opposing",d==-1,104,106,150,0,200,available);h.EndZones(available);
@@ -55,7 +73,7 @@ void preentry(CTradeRejectionHistory &h,int d,string kind,bool sweep=false,int a
 }
 void continuation(CTradeRejectionHistory &h,int d,int time=120,int available=180){
  // This BOS no longer originates within the LB: it must inherit the first link.
- h.Observe(d==1?"BR-BOS":"BL-BOS",time,available,110,95,95);
+ h.Observe(d==1?"BR-BOS":"BL-BOS",time,available,time-10,95,95);
 }
 void preentryTests(){
  for(int d:{-1,1})for(int tf:{1,3})for(bool swept:{false,true}){
@@ -125,7 +143,21 @@ void preentryTests(){
  }
 }
 template<class Observer>void observerTests(){
- for(int d:{-1,1})for(bool onM1:{false,true})for(int mode:{ENTRY_TF_M1,ENTRY_TF_LB}){
+ // Failed-entry tracking follows the selected intermediate TF, not setup/M1.
+ for(int d:{-1,1}){
+  Observer o;EntryContext m1;o.m1LBContext=&m1;o.m_tradeTF=5;
+  CMarcoMomentumContext middle;middle.tf=3;o.m_momentumContexts.v.push_back(&middle);
+  middle.history.Observe(d==1?"BL-CHoCH":"BR-CHoCH",120,180,100,105,110);
+  middle.history.Observe(d==1?"SSL-Swept":"BSL-Swept",120,360,100,105,110);
+  middle.history.Observe(d==1?"BR-BOS":"BL-BOS",300,360,280,105,110);
+  auto p=plan(d);p.reversalEntryEvent=120;p.reversalEntryTF=3;
+  auto a=o.ObserveOpposingSequence(p,240,359,100-d*2);eq(a.action,0);
+  a=o.ObserveOpposingSequence(p,240,360,100-d*2);eq(a.action,2);eq(a.tf,3);eq(a.share,1);
+  check(p.reversalEntryDone);
+  p=plan(d);p.reversalEntryEvent=120;p.reversalEntryTF=1;
+  eq(o.ObserveOpposingSequence(p,240,360,100-d*2).action,0);
+ }
+ for(int d:{-1,1})for(bool onM1:{false,true})for(int mode:{ENTRY_TF_M1}){
   Observer o;EntryContext m1;o.m1LBContext=&m1;o.m_entryTF=mode;
   auto &full=onM1?m1.rawExitHistory:o.m_htfRawExit;
   auto &partial=onM1?o.m_htfRawExit:m1.rawExitHistory;
@@ -138,14 +170,133 @@ template<class Observer>void observerTests(){
   p=plan(d);a=o.ObserveOpposingSequence(p,100,360,100+d*2);
   eq(a.action,1);eq(a.share,.25);eq(a.tf,onM1?3:1);
  }
+ // LB-TF mode now has one endpoint. A separately seeded old M1 context cannot close it.
+ for(int d:{-1,1}){
+  Observer same;EntryContext extra;same.m_entryTF=ENTRY_TF_LB;same.m_tradeTF=3;same.m1LBContext=&extra;
+  event(extra.rawExitHistory,d,200);source(extra.rawExitHistory,d);
+  auto only=plan(d);eq(same.ObserveOpposingSequence(only,100,260,100+d*2).action,0);
+  event(same.m_htfRawExit,d,300);source(same.m_htfRawExit,d);
+  auto signal=same.ObserveOpposingSequence(only,100,360,100+d*2);eq(signal.action,1);eq(signal.tf,3);
+ }
  // A setup on M1 is observed once, not paired with a duplicate M1 context.
  Observer o;EntryContext m1;o.m1LBContext=&m1;o.m_tradeTF=PERIOD_M1;
  preentry(o.m_htfRawExit,1,"M1-LB");continuation(o.m_htfRawExit,1);
  auto p=plan(1);eq(o.ObserveOpposingSequence(p,100,180,98).action,2);
  eq(o.ObserveOpposingSequence(p,100,181,98).action,0);
 }
+
+template<class Observer>void multiTFTests(){
+ for(int d:{-1,1})for(int mode:{ENTRY_TF_M1}){
+  // Both endpoint priorities are retained; intermediate priorities descend.
+  for(int candidate:{1,5,4,3,2}){
+   Observer o;EntryContext m1;o.m1LBContext=&m1;o.m_tradeTF=5;o.m_entryTF=mode;
+   CMarcoMomentumContext c2,c3,c4;c2.tf=2;c3.tf=3;c4.tf=4;
+   o.m_momentumContexts.v={&c2,&c3,&c4};
+   event(c2.history,d,200);source(c2.history,d);
+   if(candidate!=2){event(c3.history,d,200);source(c3.history,d);}
+   if(candidate==4||candidate==5||candidate==1){event(c4.history,d,200);source(c4.history,d);}
+   if(candidate==5||candidate==1){event(o.m_htfRawExit,d,200);source(o.m_htfRawExit,d);}
+   if(candidate==1){event(m1.rawExitHistory,d,200);source(m1.rawExitHistory,d);}
+   auto p=plan(d);eq(o.ObserveOpposingSequence(p,100,259,100+d*2).action,0);
+   auto a=o.ObserveOpposingSequence(p,100,260,100+d*2);
+   eq(a.action,1);eq(a.share,.25);eq(a.tf,candidate==1?(mode==ENTRY_TF_M1?1:5):candidate);
+   eq(o.ObserveOpposingSequence(p,100,260,100+d*2).action,0); // Pending: no duplicate.
+  }
+  // Every intermediate can own the sequence, with no takeover by another TF.
+  for(int selected:{2,3,4})for(bool firstProfit:{false,true})for(bool secondProfit:{false,true}){
+   Observer o;EntryContext m1;o.m1LBContext=&m1;o.m_tradeTF=5;o.m_entryTF=mode;
+   CMarcoMomentumContext c2,c3,c4;c2.tf=2;c3.tf=3;c4.tf=4;o.m_momentumContexts.v={&c2,&c3,&c4};
+   auto &h=o.m_momentumContexts.Find(selected)->history;event(h,d,200);source(h,d);
+   auto p=plan(d);auto a=o.ObserveOpposingSequence(p,100,260,100+d*(firstProfit?2:-2));
+   eq(a.tf,selected);eq(a.share,firstProfit?.25:.5);eq(p.sequence.seen[selected],200);
+   fill(p,100+d*(firstProfit?2:-2),260);
+   // Higher/lower/endpoint events cannot become a second exit or new first exit.
+   for(auto c:o.m_momentumContexts.v)if(c->tf!=selected){event(c->history,d,300);source(c->history,d,360);}
+   event(m1.rawExitHistory,d,300);source(m1.rawExitHistory,d,360);
+   event(o.m_htfRawExit,d,300);source(o.m_htfRawExit,d,360);
+   eq(o.ObserveOpposingSequence(p,100,360,100-d*2).action,0);eq(p.sequence.step,1);
+   // Save/reload retains the selected TF, its cursor, and original first-profit flag.
+   save(p);p=load().plan;eq(p.sequence.tf,selected);eq(p.sequence.seen[selected],200);
+   continuation(h,d,400,460);
+   a=o.ObserveOpposingSequence(p,100,460,100+d*(secondProfit?3:-3));
+   eq(a.tf,selected);eq(a.share,secondProfit?(firstProfit?.25:0):1);eq(p.sequence.step,2);
+   if(a.share>0)fill(p,100+d*(secondProfit?3:-3),460);
+   eq(p.remaining,secondProfit?(firstProfit?.5625:.5):0);
+   eq(o.ObserveOpposingSequence(p,100,500,100-d*2).action,0);
+  }
+  // Cancel on an adjacent pro-position event or a revision of the first event.
+  for(bool revision:{false,true}){
+   Observer o;EntryContext m1;o.m1LBContext=&m1;o.m_tradeTF=5;o.m_entryTF=mode;
+   CMarcoMomentumContext c;c.tf=4;o.m_momentumContexts.v={&c};
+   event(c.history,d,200);source(c.history,d);auto p=plan(d);
+   o.ObserveOpposingSequence(p,100,260,100+d*2);fill(p,100+d*2,260);
+   if(revision){c.history.Observe(d==1?"BSL-Swept":"SSL-Swept",200,360,150,105,105);continuation(c.history,d,300,360);}
+   else event(c.history,d,300,d==1?"BL-BOS":"BR-BOS");
+   event(o.m_htfRawExit,d,300);source(o.m_htfRawExit,d,360);
+   eq(o.ObserveOpposingSequence(p,100,360,100-d*2).action,0);eq(p.sequence.step,2);
+   eq(o.ObserveOpposingSequence(p,100,500,100-d*2).action,0);
+  }
+  // An intermediate full pre-entry continuation takes precedence over endpoint partials.
+  for(int selected:{2,3,4}){
+   Observer o;EntryContext m1;o.m1LBContext=&m1;o.m_tradeTF=5;o.m_entryTF=mode;
+   CMarcoMomentumContext c;c.tf=selected;o.m_momentumContexts.v={&c};
+   preentry(c.history,d,"intermediate-raw-LB");continuation(c.history,d,300,360);
+   event(m1.rawExitHistory,d,200);source(m1.rawExitHistory,d);
+   event(o.m_htfRawExit,d,200);source(o.m_htfRawExit,d);
+   auto p=plan(d);auto a=o.ObserveOpposingSequence(p,100,360,100-d*2);
+   eq(a.action,2);eq(a.tf,selected);eq(a.share,1);eq(p.sequence.closed[0],0);
+  }
+  // No cross-TF borrowing of an LB or pre-entry event.
+  Observer o;EntryContext m1;o.m1LBContext=&m1;o.m_tradeTF=5;
+  CMarcoMomentumContext c2,c3;c2.tf=2;c3.tf=3;o.m_momentumContexts.v={&c2,&c3};
+  source(c2.history,d);event(c3.history,d,200);auto p=plan(d);
+  eq(o.ObserveOpposingSequence(p,100,260,100-d*2).action,0);
+ }
+ // All 19 intermediate slots persist, including the largest supported index.
+ reset(1);auto p=plan(1);
+ for(int i=0;i<MARCO_OPPOSING_TF_SLOTS;i++)p.sequence.seen[i]=100+i;
+ save(p);auto restored=load();
+ for(int i=0;i<MARCO_OPPOSING_TF_SLOTS;i++)eq(restored.plan.sequence.seen[i],100+i);
+ // Upgrade an active v7 pending sequence without losing its lock or replaying intermediates.
+ p.sequence.step=1;p.sequence.tf=3;p.sequence.firstEvent=200;p.sequence.firstProfit=true;
+ p.sequence.pending=true;p.sequence.share=.25;p.sequence.requestedLots=1;save(p);
+ auto &old=files[CMarcoLiveStagedTP::Path(magic,identifier)];old.resize(452);
+ int32_t v7=7;std::memcpy(old.data(),&v7,4);restored=load();
+ eq(restored.plan.sequence.seen[0],100);eq(restored.plan.sequence.seen[1],101);
+ eq(restored.plan.sequence.tf,3);eq(restored.plan.sequence.step,1);check(restored.plan.sequence.pending);
+ eq(restored.plan.sequence.requestedLots,1);eq(restored.plan.sequence.firstEvent,200);
+ for(int i=2;i<MARCO_OPPOSING_TF_SLOTS;i++)eq(restored.plan.sequence.seen[i],1000);
+ clockNow=2000;restored=load();eq(restored.plan.sequence.seen[20],1000);
+ // Truncated v8 cannot be accepted as a valid durable state.
+ files[CMarcoLiveStagedTP::Path(magic,identifier)].pop_back();
+ check(!CMarcoLiveStagedTP::Load(magic,identifier,restored));
+}
+
+void nonoverlapExitTests(){
+ for(int d:{-1,1})for(int tf:{1,2,3,4,5}){
+  auto p=plan(d);CTradeRejectionHistory h;event(h,d,200);source(h,d);
+  eq(advance(h,p,100-d*2,260,0,tf).action,1);fill(p,100-d*2,260);
+  string opp=d==1?"BR-BOS":"BL-BOS";
+  h.Observe(opp,300,360,250,105,105);
+  eq(advance(h,p,100-d*2,360,0,tf).action,0);eq(p.sequence.step,1);
+  h.Observe(opp,400,460,260,105,105);
+  eq(advance(h,p,100-d*2,460,0,tf).action,2);eq(p.sequence.step,2);
+  // An overlapping first post-entry continuation must also wait for a new pivot.
+  p=plan(d);h.Reset();preentry(h,d,"pre-entry-LB");
+  h.Observe(opp,120,180,50,95,95);eq(advance(h,p,100-d*2,180,0,tf).action,0);
+  h.Observe(opp,240,300,60,95,95);eq(advance(h,p,100-d*2,300,0,tf).action,2);
+  // A direction interruption while waiting still cancels the outstanding second exit.
+  p=plan(d);h.Reset();event(h,d,200);source(h,d);advance(h,p,100-d*2,260,0,tf);fill(p,100-d*2,260);
+  h.Observe(opp,300,360,250,105,105);advance(h,p,100-d*2,360,0,tf);
+  h.Observe(d==1?"BL-BOS":"BR-BOS",400,460,250,105,105);
+  eq(advance(h,p,100-d*2,460,0,tf).action,0);eq(p.sequence.step,2);
+ }
+}
+
 int main(){
+ nonoverlapExitTests();
  preentryTests();
+ multiTFTests<LiveObserver>();multiTFTests<BacktestObserver>();
  observerTests<LiveObserver>();observerTests<BacktestObserver>();
  for(int d:{-1,1}){
   for(bool firstProfit:{false,true})for(bool secondProfit:{false,true}){
@@ -214,7 +365,7 @@ int main(){
   // Upgrade v3 once; later loads must not move the observation cursor forward.
   reset(d);save(plan(d));auto &old=files[CMarcoLiveStagedTP::Path(magic,identifier)];old.resize(332);
   int32_t v3=3;std::memcpy(old.data(),&v3,4);auto migrated=load();
-  eq(migrated.plan.sequence.seen[0],1000);eq(files[CMarcoLiveStagedTP::Path(magic,identifier)].size(),448);
+  eq(migrated.plan.sequence.seen[0],1000);eq(files[CMarcoLiveStagedTP::Path(magic,identifier)].size(),676);
   clockNow=2000;eq(load().plan.sequence.seen[0],1000);
  }
  std::cout<<checks<<" opposing-sequence assertions passed\n";

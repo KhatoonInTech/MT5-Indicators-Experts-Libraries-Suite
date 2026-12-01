@@ -30,7 +30,7 @@ enum {FILE_WRITE=1,FILE_BIN=2,FILE_READ=4,FILE_REWRITE=8,FILE_UNICODE=16,INVALID
  ORDER_STATE_CANCELED,ORDER_STATE_EXPIRED,TRADE_ACTION_DEAL,ORDER_TYPE_SELL,ORDER_TYPE_BUY,
  ORDER_FILLING_FOK,TRADE_RETCODE_DONE=100,TRADE_RETCODE_PLACED,TRADE_RETCODE_TIMEOUT,
  TRADE_RETCODE_CONNECTION,TRADE_RETCODE_DONE_PARTIAL,TRADE_RETCODE_REJECT};
-struct MqlTick {double bid,ask;};
+struct MqlTick {double bid,ask; datetime time;};
 struct MqlTradeRequest {int action,type,type_filling,deviation; ulong position; long long magic; string symbol,comment; double price,volume;};
 struct MqlTradeResult {ulong order; int retcode; double volume,price;};
 struct MqlTradeCheckResult {int retcode;};
@@ -62,6 +62,7 @@ double volume=4,sl=90,tp=130,bid=100,ask=100,step=0.01;
 ulong identifier=6000000000ULL,ticket=7000000000ULL;
 long long magic=77;
 int sends=0,mode=0; bool modifyAllowed=true,enabled=true,rejectSLOnly=false;
+double givebackQuoteAfterCheck=0;
 datetime clockNow=1000; MqlTradeRequest pending{};
 int PositionsTotal(){return volume>0?1:0;}
 ulong PositionGetTicket(int){return ticket;}
@@ -70,11 +71,17 @@ double PositionGetDouble(int p){return p==POSITION_SL?sl:(p==POSITION_TP?tp:volu
 string PositionGetString(int){return "TEST";}
 double SymbolInfoDouble(const string&,int){return step;}
 long long SymbolInfoInteger(const string&,int){return 2;}
-bool SymbolInfoTick(const string&,MqlTick&t){t.bid=bid;t.ask=ask;return true;}
+bool SymbolInfoTick(const string&,MqlTick&t){t.bid=bid;t.ask=ask;t.time=clockNow;return true;}
 long long AccountInfoInteger(int p){return p==ACCOUNT_LOGIN?42:enabled;}
 bool TerminalInfoInteger(int){return enabled;}
 bool MQLInfoInteger(int){return enabled;}
 datetime TimeCurrent(){return clockNow;}
+enum {DEAL_ENTRY=200,DEAL_ENTRY_OUT,DEAL_ENTRY_OUT_BY,DEAL_PROFIT};
+bool HistorySelectByPosition(ulong){return true;}
+int HistoryDealsTotal(){return 0;}
+ulong HistoryDealGetTicket(int){return 0;}
+long long HistoryDealGetInteger(ulong,int){return 0;}
+double HistoryDealGetDouble(ulong,int){return 0;}
 bool HistoryOrderSelect(ulong){return false;}
 long long HistoryOrderGetInteger(ulong,int){return ORDER_STATE_REJECTED;}
 datetime iTime(const string&,int,int){return 900;}
@@ -83,6 +90,7 @@ double iOpen(const string&,int,int){return 110;}
 double iClose(const string&,int,int){return 109;}
 template<class...T> void PrintFormat(const char*,T...){}
 bool OrderCheck(const MqlTradeRequest&r,MqlTradeCheckResult&c){
+ if(r.comment=="1R GIVEBACK HALF" && givebackQuoteAfterCheck>0){bid=ask=givebackQuoteAfterCheck;givebackQuoteAfterCheck=0;}
  bool valid=r.volume>0&&r.volume<=volume+1e-9&&std::abs(r.volume/step-std::round(r.volume/step))<1e-7;
  c.retcode=valid?TRADE_RETCODE_DONE:TRADE_RETCODE_REJECT;return valid;
 }

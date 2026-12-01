@@ -1,0 +1,6 @@
+2026.11.22 14:41:07 [ETHBTCc,PERIOD_M1] [LIFECYCLE] Started liquiduity_block
+2026.11.22 14:41:07 [ETHBTCc,PERIOD_M1] [PRE-INIT MESSAGES]
+
+2026.11.22 14:41:07 [ETHBTCc,PERIOD_M1] [ZONE UNITS] ETHBTCc pip=0.00000100 point=0.00000100 proximity=0.00000100 cluster=0.00000500
+2026.11.22 14:41:07 [ETHBTCc,PERIOD_M1] [HISTORY WARMUP] ETHBTCc PERIOD_M1: context from 2026.11.17 00:00; anchor/window from 2026.11.18 00:00. Previous context supplies swings/structure only; zones and drawings start at the window.
+2026.11.22 14:41:25 [ETHBTCc,PERIOD_M1] [LIFECYCLE] Deinit reason=5

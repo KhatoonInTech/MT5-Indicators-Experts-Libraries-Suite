@@ -3,7 +3,7 @@
 //|                 Market Structure Engine (BOS, CHoCH, Swings)     |
 //+------------------------------------------------------------------+
 #property copyright "Custom SMC Architect"
-#property version   "1.20"
+#property version   "1.25"
 
 #ifndef MARKET_STRUCTURE_MQH
 #define MARKET_STRUCTURE_MQH
@@ -13,6 +13,14 @@
 #include <Arrays\ArrayLong.mqh>
 #include <Arrays\ArrayString.mqh>
 #include <Arrays\ArrayDouble.mqh>
+
+// Confirmation choices are exposed by the consuming indicator/EA.
+enum ENUM_MS_CONFIRMATION_MODE
+  {
+   MS_CONFIRM_HIGH_LOW = 0, // High/Low of candle A/B
+   MS_CONFIRM_CLOSE    = 1, // Close of candle A/B
+   MS_CONFIRM_OFF      = 2  // Off - original single-candle logic
+  };
 
 // Structural event tracking model
 struct StructuralEvent
@@ -29,9 +37,204 @@ struct StructuralEvent
 class CMarketStructure
   {
 private:
+   // Program-scoped setting configured by the EA/indicator before calculations.
+   static ENUM_MS_CONFIRMATION_MODE m_confirmation_mode;
    // Internal sequence queue to process renaming rules
    StructuralEvent   m_events[5];
    int               m_events_count;
+   // Parallel to all_event_times: sweep searches retain the original pivot origin.
+   CArrayLong        m_event_pivot_start_times;
+
+   // A/B is only a candidate. Only its adjacent completed candle C may confirm it.
+   int               m_pending_direction;
+   bool              m_pending_choch;
+   int               m_pending_trend;
+   datetime          m_pending_time;
+   double            m_pending_extreme;
+   double            m_pending_confirmation_price;
+   double            m_pending_level_price;
+   datetime          m_pending_level_time;
+   datetime          m_last_closed_bar_time;
+
+   // Candle extensions move the visible boundary, not its underlying pivot anchor.
+   // The original level times remain intact for pullback/SSL/BSL/POI lookups.
+   datetime          m_target_extension_time;
+   double            m_target_extension_price;
+   datetime          m_target_extension_anchor;
+   datetime          m_protected_extension_time;
+   double            m_protected_extension_price;
+   datetime          m_protected_extension_anchor;
+
+   datetime          GetLevelLineStart(bool protectedLevel)
+     {
+      if(protectedLevel)
+         return (m_protected_extension_time != 0 &&
+                 m_protected_extension_price == protected_level_price &&
+                 m_protected_extension_anchor == protected_level_time)
+                ? m_protected_extension_time : protected_level_time;
+      return (m_target_extension_time != 0 &&
+              m_target_extension_price == target_level_price &&
+              m_target_extension_anchor == target_level_time)
+             ? m_target_extension_time : target_level_time;
+     }
+
+   void              ClearPendingBreak()
+     {
+      m_pending_direction = 0;
+      m_pending_choch = false;
+      m_pending_trend = 0;
+      m_pending_time = 0;
+      m_pending_extreme = EMPTY_VALUE;
+      m_pending_confirmation_price = EMPTY_VALUE;
+      m_pending_level_price = EMPTY_VALUE;
+      m_pending_level_time = 0;
+     }
+
+   bool              IsCompletedBar(int i, const datetime &time[])
+     {
+      // A newer array neighbour proves closure, including session/weekend gaps.
+      if((i + 1 < ArraySize(time) && time[i + 1] > time[i]) ||
+         (i > 0 && time[i - 1] > time[i]))
+         return true;
+
+      // Closed-only engine feeds also put the completed bar at the array edge.
+      ENUM_TIMEFRAMES tf = (m_tf == PERIOD_CURRENT ? _Period : m_tf);
+      datetime closeTime = 0;
+      if(tf == PERIOD_MN1)
+        {
+         MqlDateTime boundary;
+         if(!TimeToStruct(time[i], boundary))
+            return false;
+         boundary.day = 1;
+         boundary.hour = 0;
+         boundary.min = 0;
+         boundary.sec = 0;
+         boundary.mon++;
+         if(boundary.mon > 12)
+           {
+            boundary.mon = 1;
+            boundary.year++;
+           }
+         closeTime = StructToTime(boundary);
+        }
+      else
+        {
+         int seconds = PeriodSeconds(tf);
+         if(seconds <= 0)
+            return false;
+         closeTime = time[i] + seconds;
+        }
+      return (closeTime > time[i] && closeTime <= TimeCurrent());
+     }
+
+   int               ConfirmBreak(int i, const datetime &time[], const double &high[], const double &low[], const double &close[], bool &isChoch, datetime &lineStart)
+     {
+      isChoch = false;
+      lineStart = 0;
+      // Off uses the original first-close rules without pending C or extensions.
+      if(m_confirmation_mode == MS_CONFIRM_OFF)
+        {
+         bool bullishChoch = (trend == -1 && protected_level_price != EMPTY_VALUE && close[i] > protected_level_price);
+         bool bullishBos   = (trend == 1  && target_level_price != EMPTY_VALUE && close[i] > target_level_price);
+         bool bearishChoch = (trend == 1  && protected_level_price != EMPTY_VALUE && close[i] < protected_level_price);
+         bool bearishBos   = (trend == -1 && target_level_price != EMPTY_VALUE && close[i] < target_level_price);
+         if(bullishChoch || bullishBos)
+           {
+            isChoch = bullishChoch;
+            lineStart = isChoch ? protected_level_time : target_level_time;
+            return 1;
+           }
+         if(bearishChoch || bearishBos)
+           {
+            isChoch = bearishChoch;
+            lineStart = isChoch ? protected_level_time : target_level_time;
+            return -1;
+           }
+         return 0;
+        }
+      datetime previousTime = 0;
+      if(i > 0 && time[i - 1] < time[i])
+         previousTime = time[i - 1];
+      else
+         if(i + 1 < ArraySize(time) && time[i + 1] < time[i])
+            previousTime = time[i + 1];
+
+      if(m_pending_direction != 0)
+        {
+         double levelPrice = m_pending_choch ? protected_level_price : target_level_price;
+         datetime levelTime = m_pending_choch ? protected_level_time : target_level_time;
+         // Never confirm a stale candidate, a skipped candle, or a replaced level.
+         if(previousTime == m_pending_time && trend == m_pending_trend &&
+            levelPrice == m_pending_level_price && levelTime == m_pending_level_time)
+           {
+            bool confirmed = (m_pending_direction == 1 ? close[i] > m_pending_confirmation_price : close[i] < m_pending_confirmation_price);
+            if(confirmed)
+              {
+               int direction = m_pending_direction;
+               isChoch = m_pending_choch;
+               // Capture the breached boundary's candle before clearing its extension.
+               lineStart = GetLevelLineStart(isChoch);
+               m_target_extension_time = 0;
+               if(isChoch)
+                  m_protected_extension_time = 0;
+               ClearPendingBreak();
+               return direction;
+              }
+
+            // Failed C: retain trend/history, extend only the attempted boundary
+            // to A's high / B's low (never C's wick). Preserve pivot provenance.
+            if(m_pending_choch)
+              {
+               protected_level_price = m_pending_extreme;
+               m_protected_extension_time = m_pending_time;
+               m_protected_extension_price = protected_level_price;
+               m_protected_extension_anchor = protected_level_time;
+              }
+            else
+              {
+               target_level_price = m_pending_extreme;
+               m_target_extension_time = m_pending_time;
+               m_target_extension_price = target_level_price;
+               m_target_extension_anchor = target_level_time;
+              }
+           }
+         ClearPendingBreak();
+        }
+
+      // Re-evaluate C against the resulting levels. It can start a fresh attempt
+      // (including the opposite direction), but cannot confirm itself.
+      bool bullishChoch = (trend == -1 && protected_level_price != EMPTY_VALUE && close[i] > protected_level_price);
+      bool bullishBos   = (trend == 1  && target_level_price != EMPTY_VALUE && close[i] > target_level_price);
+      bool bearishChoch = (trend == 1  && protected_level_price != EMPTY_VALUE && close[i] < protected_level_price);
+      bool bearishBos   = (trend == -1 && target_level_price != EMPTY_VALUE && close[i] < target_level_price);
+      if(last_breakout_time == 0 || time[i] > last_breakout_time)
+        {
+         if(bullishChoch || bullishBos)
+           {
+            m_pending_direction = 1;
+            m_pending_choch = bullishChoch;
+            m_pending_extreme = high[i];
+           }
+         else
+            if(bearishChoch || bearishBos)
+              {
+               m_pending_direction = -1;
+               m_pending_choch = bearishChoch;
+               m_pending_extreme = low[i];
+              }
+         if(m_pending_direction != 0)
+           {
+            m_pending_trend = trend;
+            m_pending_time = time[i];
+            // The selectable comparison never changes the wick used on failure.
+            m_pending_confirmation_price = (m_confirmation_mode == MS_CONFIRM_CLOSE)
+                                           ? close[i] : m_pending_extreme;
+            m_pending_level_price = m_pending_choch ? protected_level_price : target_level_price;
+            m_pending_level_time = m_pending_choch ? protected_level_time : target_level_time;
+           }
+        }
+      return 0;
+     }
 
    // Finds pullback swing levels strictly from confirmed pivots inside the range
    void              GetPullbackPivots(ZigZag* zz, datetime targetTime, datetime currentTime, double &pullbackHigh, datetime &pullbackHighTime, double &pullbackLow, datetime &pullbackLowTime)
@@ -215,7 +418,7 @@ private:
         }
      }
 
-   void              AddEvent(datetime t, string name, datetime lineStartTime, datetime lineEndTime, double linePrice)
+   void              AddEvent(datetime t, string name, datetime lineStartTime, datetime lineEndTime, double linePrice, datetime pivotStartTime = 0)
      {
       // Failsafe to prevent zero-distance overlapping events causing mislabeling / queue corruption
       if(m_events_count > 0 && m_events[4].time == t && m_events[4].name == name)
@@ -235,6 +438,7 @@ private:
       // Append to full continuous history
       all_event_names.Add(name);
       all_event_times.Add((long)t);
+      m_event_pivot_start_times.Add((long)(pivotStartTime != 0 ? pivotStartTime : lineStartTime));
       all_event_origin_times.Add((long)protected_level_time);
       all_event_origin_prices.Add(protected_level_price);
       all_event_prices.Add(linePrice); // Break level before protected_level_price changes.
@@ -309,8 +513,8 @@ private:
          RegisterBSLSweep(m_events[3].time, m_events[3].lineStartTime, m_events[3].lineEndTime, m_events[4].time);
         }
 
-      // Rule 3: BL-CHoCH between BSL-Swept and BR-CHoCH -> SSL-Swept
-      if(pri == "BSL-Swept" && prev == "BL-CHoCH" && cur == "BR-CHoCH")
+      // Rule 3: BL-BOS/BL-CHoCH between BSL-Swept and BR-CHoCH -> SSL-Swept
+      if(pri == "BSL-Swept" && (prev == "BL-CHoCH" || prev == "BL-BOS") && cur == "BR-CHoCH")
         {
          string id3 = "BOSCHoCH_" + IntegerToString(m_events[3].time);
          if(m_showBosChoch) ObjectSetString(0, id3 + "_lbl", OBJPROP_TEXT, tf_str() + "-SSL-Swept");
@@ -343,8 +547,8 @@ private:
            }
         }
 
-      // Rule 4: BR-CHoCH between SSL-Swept and BL-CHoCH -> BSL-Swept
-      if(pri == "SSL-Swept" && prev == "BR-CHoCH" && cur == "BL-CHoCH")
+      // Rule 4: BR-BOS/BR-CHoCH between SSL-Swept and BL-CHoCH -> BSL-Swept
+      if(pri == "SSL-Swept" && (prev == "BR-CHoCH" || prev == "BR-BOS") && cur == "BL-CHoCH")
         {
          string id3 = "BOSCHoCH_" + IntegerToString(m_events[3].time);
          if(m_showBosChoch) ObjectSetString(0, id3 + "_lbl", OBJPROP_TEXT, tf_str() + "-BSL-Swept");
@@ -382,6 +586,11 @@ private:
      }
 
 public:
+   static void       ConfigureConfirmation(ENUM_MS_CONFIRMATION_MODE mode)
+     {
+      m_confirmation_mode = mode;
+     }
+
    // --- Settings ---
    datetime          m_drawStartTime;
    bool              m_showBosChoch;
@@ -462,6 +671,15 @@ public:
    // --- State Reset ---
    void              ResetState()
      {
+      ClearPendingBreak();
+      m_last_closed_bar_time = 0;
+      m_target_extension_time = 0;
+      m_target_extension_price = EMPTY_VALUE;
+      m_target_extension_anchor = 0;
+      m_protected_extension_time = 0;
+      m_protected_extension_price = EMPTY_VALUE;
+      m_protected_extension_anchor = 0;
+
       trend = 1;
       protected_level_price = EMPTY_VALUE;
       protected_level_time = 0;
@@ -501,6 +719,7 @@ public:
       all_event_origin_times.Clear();
       all_event_origin_prices.Clear();
       all_event_times.Clear();
+      m_event_pivot_start_times.Clear();
 
       ob_bull_struct_times.Clear();
       ob_bear_struct_times.Clear();
@@ -640,6 +859,18 @@ public:
       if(zz == NULL || CheckPointer(zz) != POINTER_DYNAMIC)
          return 0;
 
+      // The drawn A/B candle need not be a ZigZag pivot. Keep the existing
+      // sweep pivot range anchored to the structural origin recorded at the break.
+      datetime pivotStart = lineStart;
+      for(int k = 0; k < all_event_times.Total() && k < m_event_pivot_start_times.Total(); k++)
+        {
+         if(all_event_times.At(k) == (long)sweepLineTime)
+           {
+            pivotStart = (datetime)m_event_pivot_start_times.At(k);
+            break;
+           }
+        }
+
       int pivotAIndex = -1;
       int pivotBIndex = -1;
       for(int j = 0; j < zz.pivots.Total(); j++)
@@ -648,7 +879,7 @@ public:
          if(p == NULL || CheckPointer(p) != POINTER_DYNAMIC || p.end == NULL || CheckPointer(p.end) != POINTER_DYNAMIC)
             continue;
 
-         if(pivotAIndex < 0 && p.end.time == lineStart)
+         if(pivotAIndex < 0 && p.end.time == pivotStart)
             pivotAIndex = j;
          if(pivotBIndex < 0 && p.start != NULL && CheckPointer(p.start) == POINTER_DYNAMIC)
            {
@@ -706,6 +937,18 @@ public:
    void              Update(int i, const datetime &time[], const double &high[], const double &low[], const double &close[], ZigZag* zigZag)
      {
       new_sweep_confirmed = false; // Reset on every bar
+
+      if(zigZag == NULL || i < 0 || i >= ArraySize(time) || i >= ArraySize(high) ||
+         i >= ArraySize(low) || i >= ArraySize(close))
+         return;
+      // C confirmation requires completed, unrepeated bars. Off retains the
+      // original caller-driven update timing and existing breakout-time guard.
+      if(m_confirmation_mode != MS_CONFIRM_OFF)
+        {
+         if(time[i] <= m_last_closed_bar_time || !IsCompletedBar(i, time))
+            return;
+         m_last_closed_bar_time = time[i];
+        }
 
       // --- 1. INITIALIZATION ---
       if(protected_level_price == EMPTY_VALUE && zigZag.pivots.Total() >= 3)
@@ -809,14 +1052,17 @@ public:
         }
 
       // --- 4. BREAKOUT LOGIC & SWING EXTREME FILTER ---
-      bool isBullishChoch = (trend == -1 && protected_level_price != EMPTY_VALUE && close[i] > protected_level_price);
-      bool isBullishBos   = (trend == 1  && target_level_price != EMPTY_VALUE && close[i] > target_level_price);
-      bool isBearishChoch = (trend == 1  && protected_level_price != EMPTY_VALUE && close[i] < protected_level_price);
-      bool isBearishBos   = (trend == -1 && target_level_price != EMPTY_VALUE && close[i] < target_level_price);
+      bool confirmedChoch = false;
+      datetime eventLineStart = 0;
+      int confirmedDirection = ConfirmBreak(i, time, high, low, close, confirmedChoch, eventLineStart);
+      bool isBullishChoch = (confirmedDirection == 1 && confirmedChoch);
+      bool isBullishBos   = (confirmedDirection == 1 && !confirmedChoch);
+      bool isBearishChoch = (confirmedDirection == -1 && confirmedChoch);
+      bool isBearishBos   = (confirmedDirection == -1 && !confirmedChoch);
 
       bool crossUp = isBullishChoch || isBullishBos;
       bool crossDn = isBearishChoch || isBearishBos;
-      datetime eventLineStart = 0;
+      datetime eventPivotStart = confirmedChoch ? protected_level_time : target_level_time;
       double eventLinePrice = (isBullishChoch || isBearishChoch) ? protected_level_price : target_level_price;
 
       if(crossUp && (last_breakout_time == 0 || time[i] > last_breakout_time))
@@ -826,12 +1072,11 @@ public:
             trend = 1;
             ev1_name = "BL-CHoCH";
             ev2_name = "";
-            eventLineStart = protected_level_time;
             if(m_showBosChoch && time[i] >= m_drawStartTime)
               {
-               datetime midTime = (datetime)MathMax(protected_level_time,m_drawStartTime) + (time[i] - (datetime)MathMax(protected_level_time,m_drawStartTime)) / 2;
+               datetime midTime = (datetime)MathMax(eventLineStart,m_drawStartTime) + (time[i] - (datetime)MathMax(eventLineStart,m_drawStartTime)) / 2;
                string id = "BOSCHoCH_" + IntegerToString(time[i]);
-               Plotter::DrawLine(id, (datetime)MathMax(protected_level_time,m_drawStartTime), protected_level_price, time[i], protected_level_price, clrGreen, STYLE_SOLID, 2, false);
+               Plotter::DrawLine(id, (datetime)MathMax(eventLineStart,m_drawStartTime), protected_level_price, time[i], protected_level_price, clrGreen, STYLE_SOLID, 2, false);
                Plotter::DrawLabel(id+"_lbl", midTime, protected_level_price, tf_str()+"-BL-CHoCH", clrGreen, ANCHOR_LOWER);
               }
 
@@ -857,12 +1102,11 @@ public:
               {
                ev1_name = "BL-BOS";
                ev2_name = "";
-               eventLineStart = target_level_time;
                if(m_showBosChoch && time[i] >= m_drawStartTime)
                  {
-                  datetime midTime = (datetime)MathMax(target_level_time,m_drawStartTime) + (time[i] - (datetime)MathMax(target_level_time,m_drawStartTime)) / 2;
+                  datetime midTime = (datetime)MathMax(eventLineStart,m_drawStartTime) + (time[i] - (datetime)MathMax(eventLineStart,m_drawStartTime)) / 2;
                   string id = "BOSCHoCH_" + IntegerToString(time[i]);
-                  Plotter::DrawLine(id, (datetime)MathMax(target_level_time,m_drawStartTime), target_level_price, time[i], target_level_price, clrGreen, STYLE_SOLID, 2, false);
+                  Plotter::DrawLine(id, (datetime)MathMax(eventLineStart,m_drawStartTime), target_level_price, time[i], target_level_price, clrGreen, STYLE_SOLID, 2, false);
                   Plotter::DrawLabel(id+"_lbl", midTime, target_level_price, tf_str()+"-BL-BOS", clrGreen, ANCHOR_LOWER);
                  }
 
@@ -885,7 +1129,7 @@ public:
          abs_low = EMPTY_VALUE;
          last_breakout_time = time[i];
 
-         AddEvent(last_breakout_time, ev1_name, eventLineStart, time[i], eventLinePrice);
+         AddEvent(last_breakout_time, ev1_name, eventLineStart, time[i], eventLinePrice, eventPivotStart);
          ProcessRenamingRules();
         }
       else
@@ -896,12 +1140,11 @@ public:
                trend = -1;
                ev1_name = "BR-CHoCH";
                ev2_name = "";
-               eventLineStart = protected_level_time;
                if(m_showBosChoch && time[i] >= m_drawStartTime)
                  {
-                  datetime midTime = (datetime)MathMax(protected_level_time,m_drawStartTime) + (time[i] - (datetime)MathMax(protected_level_time,m_drawStartTime)) / 2;
+                  datetime midTime = (datetime)MathMax(eventLineStart,m_drawStartTime) + (time[i] - (datetime)MathMax(eventLineStart,m_drawStartTime)) / 2;
                   string id = "BOSCHoCH_" + IntegerToString(time[i]);
-                  Plotter::DrawLine(id, (datetime)MathMax(protected_level_time,m_drawStartTime), protected_level_price, time[i], protected_level_price, clrRed, STYLE_SOLID, 2, false);
+                  Plotter::DrawLine(id, (datetime)MathMax(eventLineStart,m_drawStartTime), protected_level_price, time[i], protected_level_price, clrRed, STYLE_SOLID, 2, false);
                   Plotter::DrawLabel(id+"_lbl", midTime, protected_level_price, tf_str()+"-BR-CHoCH", clrRed, ANCHOR_UPPER);
                  }
 
@@ -927,12 +1170,11 @@ public:
                  {
                   ev1_name = "BR-BOS";
                   ev2_name = "";
-                  eventLineStart = target_level_time;
                   if(m_showBosChoch && time[i] >= m_drawStartTime)
                     {
-                     datetime midTime = (datetime)MathMax(target_level_time,m_drawStartTime) + (time[i] - (datetime)MathMax(target_level_time,m_drawStartTime)) / 2;
+                     datetime midTime = (datetime)MathMax(eventLineStart,m_drawStartTime) + (time[i] - (datetime)MathMax(eventLineStart,m_drawStartTime)) / 2;
                      string id = "BOSCHoCH_" + IntegerToString(time[i]);
-                     Plotter::DrawLine(id, (datetime)MathMax(target_level_time,m_drawStartTime), target_level_price, time[i], target_level_price, clrRed, STYLE_SOLID, 2, false);
+                     Plotter::DrawLine(id, (datetime)MathMax(eventLineStart,m_drawStartTime), target_level_price, time[i], target_level_price, clrRed, STYLE_SOLID, 2, false);
                      Plotter::DrawLabel(id+"_lbl", midTime, target_level_price, tf_str()+"-BR-BOS", clrRed, ANCHOR_UPPER);
                     }
 
@@ -955,7 +1197,7 @@ public:
             abs_low = EMPTY_VALUE;
             last_breakout_time = time[i];
 
-            AddEvent(last_breakout_time, ev1_name, eventLineStart, time[i], eventLinePrice);
+            AddEvent(last_breakout_time, ev1_name, eventLineStart, time[i], eventLinePrice, eventPivotStart);
             ProcessRenamingRules();
            }
 
@@ -974,10 +1216,14 @@ public:
       if(m_showSwingHL && time[i] >= m_drawStartTime)
         {
          color swing_line_color = get_swing_color();
+         // Only the visible swing anchor moves to A/B. Structural pivot origins
+         // used by the existing pullback and sweep rules remain unchanged.
+         datetime visible_target_time = GetLevelLineStart(false);
+         datetime visible_protected_time = GetLevelLineStart(true);
          double active_swing_high_price = (trend == -1) ? protected_level_price : target_level_price;
-         datetime active_swing_high_time  = (trend == -1) ? protected_level_time  : target_level_time;
+         datetime active_swing_high_time  = (trend == -1) ? visible_protected_time : visible_target_time;
          double active_swing_low_price  = (trend == 1)  ? protected_level_price : target_level_price;
-         datetime active_swing_low_time   = (trend == 1)  ? protected_level_time  : target_level_time;
+         datetime active_swing_low_time   = (trend == 1)  ? visible_protected_time : visible_target_time;
 
          if(active_swing_high_price != EMPTY_VALUE && active_swing_high_time != 0)
            {
@@ -1001,6 +1247,8 @@ public:
       CleanupStructuralTimes(zigZag);
      }
   };
+
+ENUM_MS_CONFIRMATION_MODE CMarketStructure::m_confirmation_mode = MS_CONFIRM_HIGH_LOW;
 
 #endif
 //+------------------------------------------------------------------+

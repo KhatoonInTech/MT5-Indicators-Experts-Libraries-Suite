@@ -7,6 +7,11 @@ import tempfile
 
 root = Path(__file__).resolve().parents[2]
 policy = (root/'Include/Custom/Marcotrades/symbol_units.mqh').read_text(encoding='utf-8-sig')
+sl_policy = (root/'Include/Custom/Marcotrades/sl_buffer.mqh').read_text(encoding='utf-8-sig')
+sl_policy = re.sub(r'^#include.*$', '', sl_policy, flags=re.M)
+policy += '\n' + sl_policy
+tp_policy = (root/'Include/Custom/Marcotrades/tp_vicinity.mqh').read_text(encoding='utf-8-sig')
+policy += '\n' + re.sub(r'^#include.*$', '', tp_policy, flags=re.M)
 policy = re.sub(r'\b(\w+)\s+([\w:]+)\[\](\s*=\s*\{[^}]*\})?;',
                 lambda m: 'std::vector<'+m[1]+'> '+m[2]+(m[3] or '')+';', policy)
 mock = r'''
@@ -24,6 +29,7 @@ using ushort=unsigned short;
 template<class T>int ArraySize(const std::vector<T>&v){return v.size();}
 template<class T>void ArrayResize(std::vector<T>&v,int n){v.resize(n);}
 template<class...T>void Print(T...){}
+template<class...T>void PrintFormat(T...){}
 int StringLen(string s){return s.size();}ushort StringGetCharacter(string s,int i){return s.at(i);}
 void StringTrimLeft(string&s){s.erase(0,s.find_first_not_of(" \t\r\n"));}
 void StringTrimRight(string&s){auto n=s.find_last_not_of(" \t\r\n");s=n==string::npos?"":s.substr(0,n+1);}
@@ -44,7 +50,7 @@ int StringFind(string s,string needle){auto p=s.find(needle);return p==string::n
 '''
 cases = r'''
 int checks=0;void check(bool ok){++checks;if(!ok){std::cerr<<"Symbol units failure "<<checks<<"\n";std::exit(1);}}
-void eq(double a,double b){check(std::abs(a-b)<1e-8);}
+void eq(double a,double b){if(std::abs(a-b)>=1e-8) std::cerr<<"expected "<<b<<" got "<<a<<"\n";check(std::abs(a-b)<1e-8);}
 void quote(int d,double t){digits=d;point=std::pow(10.,-d);tick=t;available=true;}
 int main(){
  double stop=0,distance=0;SMarcoSymbolUnits units;
@@ -112,6 +118,87 @@ int main(){
  tick=0;check(!CMarcoSymbolUnits::Load("US500m",units));
  tick=.015;check(!CMarcoSymbolUnits::Load("US500m",units));
  quote(2,.01);point=.1;check(!CMarcoSymbolUnits::Load("US500m",units));
+
+ // Exercise the production mode policy with the logged UKOIL reference.
+ quote(3,.001);check(CMarcoSLBuffer::Configure(SL_BUFFER_PRICE_PERCENTAGE,.87));
+ check(CMarcoSLBuffer::Distance(75,.01,86.279,distance));eq(distance,.7506273);
+ check(CMarcoSLBuffer::BufferedStop("UKOILc",86.968,75,false,86.279,stop));eq(stop,87.719);
+ // All symbols use the same fraction of entry, independently of pip mappings.
+ std::vector<Expected> entries={{"BTCUSD",60498.20},{"ETHUSD",1690.35},{"UKOIL",86.279},
+  {"XAUUSD",3600},{"XAGUSD",35},{"USOIL",80},{"USTEC",26000},{"US500",6000},{"US30",45000}};
+ for(auto e:entries)for(double grid:{.001,.01,.05,.25})for(bool buy:{false,true}){
+  quote(3,grid);double entry=e.pip,anchor=entry*(buy?.99:1.01);
+  check(CMarcoSLBuffer::Distance(75,CMarcoSymbolUnits::PipSize(e.name),entry,distance));
+  eq(distance/entry,.0087);
+  check(CMarcoSLBuffer::BufferedStop(e.name,anchor,75,buy,entry,stop));
+  double raw=buy?anchor-distance:anchor+distance;
+  check(buy?stop<=raw+1e-8:stop>=raw-1e-8);check(std::abs(stop-raw)<grid+1e-8);
+  // Verify this is entry-based padding beyond the anchor, not a total-stop percentage.
+  check(std::abs(stop-entry)>distance);
+ }
+ quote(2,.01);
+ check(CMarcoSLBuffer::Configure(SL_BUFFER_PRICE_PERCENTAGE,.1));
+ check(CMarcoSLBuffer::BufferedStop("BTCUSDc",60588.19,75,false,60498.20,stop));eq(stop,60648.69);
+ check(CMarcoSLBuffer::BufferedStop("ETHUSDc",1705.91,75,false,1690.35,stop));eq(stop,1707.61);
+ check(CMarcoSLBuffer::BufferedStop("ETHUSDc",1680,75,true,1690.35,stop));eq(stop,1678.30);
+ // Percentage mode does not reinterpret pip overrides or the legacy 75-pip value.
+ check(CMarcoSymbolUnits::Configure("ETHUSD=5"));
+ double sameStop=stop;
+ check(CMarcoSLBuffer::BufferedStop("ETHUSDc",1680,200,true,1690.35,stop));eq(stop,sameStop);
+ check(CMarcoSymbolUnits::Configure(""));
+ // Pip mode delegates to the unchanged implementation, including grid boundaries.
+ check(CMarcoSLBuffer::Configure(SL_BUFFER_PIP_SIZE,.87));
+ for(auto e:entries)for(double grid:{.001,.01,.05,.25})for(bool buy:{false,true}){
+  quote(3,grid);double legacy=0;
+  check(CMarcoSymbolUnits::BufferedStop(e.name,e.pip,75,buy,legacy));
+  check(CMarcoSLBuffer::BufferedStop(e.name,e.pip,75,buy,e.pip*1.2,stop));eq(stop,legacy);
+ }
+ quote(2,.01);
+ check(CMarcoSLBuffer::Configure(SL_BUFFER_PRICE_PERCENTAGE,0));
+ check(CMarcoSLBuffer::BufferedStop("ETHUSDc",1680,75,true,1690.35,stop));eq(stop,1680);
+ for(double bad:{-1.,100.,std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity()}){
+  check(!CMarcoSLBuffer::Configure(SL_BUFFER_PRICE_PERCENTAGE,bad));
+  check(!CMarcoSLBuffer::BufferedStop("ETHUSDc",1680,75,true,1690.35,stop));eq(stop,0);
+ }
+ check(!CMarcoSLBuffer::Configure((ENUM_MARCO_SL_BUFFER_MODE)99,.87));
+ check(CMarcoSLBuffer::Configure(SL_BUFFER_PRICE_PERCENTAGE,.87));
+ for(double bad:{0.,-1.,std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity()}){
+  check(!CMarcoSLBuffer::BufferedStop("ETHUSDc",1680,75,true,bad,stop));eq(stop,0);
+  check(!CMarcoSLBuffer::BufferedStop("ETHUSDc",bad,75,true,1690.35,stop));eq(stop,0);
+ }
+ // Reject nonpositive BUY stops, unavailable metadata, and unrepresentable buffers.
+ check(!CMarcoSLBuffer::BufferedStop("ETHUSDc",1,75,true,1690.35,stop));
+ available=false;check(!CMarcoSLBuffer::BufferedStop("ETHUSDc",1680,75,true,1690.35,stop));
+ quote(2,.01);check(CMarcoSLBuffer::Configure(SL_BUFFER_PRICE_PERCENTAGE,1e-300));
+ check(!CMarcoSLBuffer::BufferedStop("ETHUSDc",1680,75,true,1690.35,stop));
+
+ // TP percentage uses each trade's entry and is independent of SL mode and pip overrides.
+ check(CMarcoTPVicinity::Configure(TP_VICINITY_PRICE_PERCENTAGE,.05,3));
+ check(CMarcoTPVicinity::Distance(3,.01,89.786,distance));eq(distance,.044893);
+ check(CMarcoTPVicinity::Distance(3,.1,60498.20,distance));eq(distance,30.2491);
+ check(CMarcoTPVicinity::Distance(3,.1,1690.35,distance));eq(distance,.845175);
+ for(auto e:entries){
+  check(CMarcoTPVicinity::Distance(3,CMarcoSymbolUnits::PipSize(e.name),e.pip,distance));
+  eq(distance/e.pip,.0005);
+  double expectedDistance=distance;
+  check(CMarcoTPVicinity::Distance(75,999,e.pip,distance));eq(distance,expectedDistance);
+ }
+ for(double pip:{.001,.01,.1,1.0})for(double pips:{0.,1.,3.,75.}){
+  check(CMarcoTPVicinity::Configure(TP_VICINITY_PIP_SIZE,.05,pips));
+  check(CMarcoTPVicinity::Distance(pips,pip,89.786,distance));eq(distance,pips*pip);
+ }
+ for(double bad:{-1.,100.,std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity()}){
+  check(!CMarcoTPVicinity::Configure(TP_VICINITY_PRICE_PERCENTAGE,bad,3));
+  check(!CMarcoTPVicinity::Distance(3,.01,89.786,distance));eq(distance,0);
+ }
+ check(!CMarcoTPVicinity::Configure((ENUM_MARCO_TP_VICINITY_MODE)99,.05,3));
+ check(!CMarcoTPVicinity::Configure(TP_VICINITY_PIP_SIZE,.05,-1));
+ check(CMarcoTPVicinity::Configure(TP_VICINITY_PRICE_PERCENTAGE,0,3));
+ check(CMarcoTPVicinity::Distance(3,.01,89.786,distance));eq(distance,0);
+ check(CMarcoTPVicinity::Configure(TP_VICINITY_PRICE_PERCENTAGE,.05,3));
+ for(double bad:{0.,-1.,std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity()}){
+  check(!CMarcoTPVicinity::Distance(3,.01,bad,distance));eq(distance,0);
+ }
  std::cout<<"PASS: "<<checks<<" symbol-unit/buffer/stop-grid checks\n";
 }
 '''
@@ -119,7 +206,8 @@ int main(){
 for name in ('marco_live_auto.mqh', 'marco_backtest.mqh'):
     source = (root/'Include/Custom/Marcotrades'/name).read_text(encoding='utf-8-sig')
     assert '#include <Custom\\Marcotrades\\symbol_units.mqh>' in source
-    assert 'CMarcoSymbolUnits::BufferedStop(m_symbol, slReference, m_slBufferPips, isBull, slPx)' in source
+    assert 'CMarcoSLBuffer::BufferedStop(m_symbol,pivot,m_slBufferPips,plan.direction==1,plan.entry,stop)' in source
+    assert 'CMarcoSLBuffer::BufferedStop(m_symbol, slReference, m_slBufferPips, isBull, entryPx, slPx)' in source
 indicator = (root/'Indicators/Custom/Marcotrades/marco_backtest_trades.mq5').read_text(encoding='utf-8-sig')
 assert '#include <Custom\\Marcotrades\\marco_backtest.mqh>' in indicator
 for path in ('Experts/Custom EAs/Marcotrades/marco_live_auto_ea.mq5',
@@ -127,6 +215,12 @@ for path in ('Experts/Custom EAs/Marcotrades/marco_live_auto_ea.mq5',
              'Indicators/Custom/Marcotrades/marco_backtest_trades.mq5'):
     source=(root/path).read_text(encoding='utf-8-sig')
     assert 'CMarcoSymbolUnits::Configure(InpPipSizeOverrides)' in source
+    assert 'InpSLBufferMode = SL_BUFFER_PRICE_PERCENTAGE' in source
+    assert re.search(r'input\s+double\s+InpSLBufferPercent\s*=',source)
+    assert 'CMarcoSLBuffer::Configure(InpSLBufferMode,InpSLBufferPercent)' in source
+    assert 'InpTPVicinityMode = TP_VICINITY_PRICE_PERCENTAGE' in source
+    assert 'InpTPVicinityPercent = 0.05' in source
+    assert 'CMarcoTPVicinity::Configure(InpTPVicinityMode,InpTPVicinityPercent,InpTPVicinityPips)' in source
 with tempfile.TemporaryDirectory(prefix='marco_symbol_units_') as directory:
     cpp, binary = Path(directory)/'test.cpp', Path(directory)/'test.exe'
     cpp.write_text(mock+policy+cases, encoding='utf-8')

@@ -41,6 +41,7 @@ double MathAbs(double a){return std::abs(a);}double MathFloor(double a){return s
 double MathCeil(double a){return std::ceil(a);}bool MathIsValidNumber(double a){return std::isfinite(a);}
 template<class T>void ZeroMemory(T&v){v=T{};}
 double NormalizeDouble(double a,int d){double k=std::pow(10.,d);return std::round(a*k)/k;}
+int StringCompare(string a,string b){return a.compare(b);}
 int StringLen(string s){return int(s.size());}int StringFind(string s,string q){auto p=s.find(q);return p==string::npos?-1:int(p);}
 string StringSubstr(string s,int p,int n=2147483647){return s.substr(p,n);}
 string IntegerToString(long long x){return std::to_string(x);}string DoubleToString(double x,int d){std::ostringstream s;s<<std::fixed<<std::setprecision(d)<<x;return s.str();}
@@ -58,7 +59,34 @@ template<class...A>double ObjectGetDouble(A...){return 0;}
 struct Plotter {template<class...A>static void DrawLine(A...){}template<class...A>static void DrawLabel(A...){}
  template<class...A>static void DrawBox(A...){} };
 
-enum {ANCHOR_BOTTOM=0,ANCHOR_LOWER=0,ANCHOR_TOP=0,ANCHOR_UPPER=0,OBJPROP_ANCHOR=0,OBJPROP_COLOR=0,OBJPROP_PRICE=0,OBJPROP_RAY_RIGHT=0,OBJPROP_STYLE=0,OBJPROP_TEXT=0,OBJPROP_TIME=0,OBJPROP_WIDTH=0,OBJ_TEXT=0,OBJ_TREND=0,PERIOD_CURRENT=0,PERIOD_M1=1,POINTER_DYNAMIC=1,STYLE_DASH=0,STYLE_SOLID=0,SYMBOL_ASK=0,SYMBOL_BID=0,TIME_DATE=0,TIME_MINUTES=0,TIME_SECONDS=0,TRADE_RETCODE_DONE=0,TRADE_RETCODE_DONE_PARTIAL=0,TRADE_RETCODE_PLACED=0,TRADE_RETCODE_TIMEOUT=0,clrBlue=0,clrGreen=0,clrRed=0};
+enum {ANCHOR_BOTTOM=0,ANCHOR_LOWER=0,ANCHOR_TOP=0,ANCHOR_UPPER=0,OBJPROP_ANCHOR=0,OBJPROP_COLOR=0,OBJPROP_PRICE=0,OBJPROP_RAY_RIGHT=0,OBJPROP_STYLE=0,OBJPROP_TEXT=0,OBJPROP_TIME=0,OBJPROP_WIDTH=0,OBJ_TEXT=0,OBJ_TREND=0,PERIOD_CURRENT=0,PERIOD_M1=1,PERIOD_MN1=0,POINTER_DYNAMIC=1,STYLE_DASH=0,STYLE_SOLID=0,SYMBOL_ASK=0,SYMBOL_BID=0,TIME_DATE=0,TIME_MINUTES=0,TIME_SECONDS=0,TRADE_RETCODE_DONE=0,TRADE_RETCODE_DONE_PARTIAL=0,TRADE_RETCODE_PLACED=0,TRADE_RETCODE_TIMEOUT=0,clrBlue=0,clrGreen=0,clrRed=0};
+
+struct MqlDateTime {int year,mon,day,hour,min,sec;};
+bool TimeToStruct(datetime t,MqlDateTime &v){time_t n=t;auto a=*gmtime(&n);v={a.tm_year+1900,a.tm_mon+1,a.tm_mday,a.tm_hour,a.tm_min,a.tm_sec};return true;}
+datetime StructToTime(MqlDateTime v){std::tm t{};t.tm_year=v.year-1900;t.tm_mon=v.mon-1;t.tm_mday=v.day;return std::mktime(&t);}
+class CMarcoStringIndex
+  { public: CMarcoStringIndex* operator->(){return this;} const CMarcoStringIndex* operator->()const{return this;}
+public:
+   std::vector<string> keys;
+   int Lower(string key)
+     {
+      int lo=0,hi=ArraySize(keys);
+      while(lo<hi) { int mid=(lo+hi)/2; if(StringCompare(keys[mid],key)<0) lo=mid+1; else hi=mid; }
+      return lo;
+     }
+public:
+   void Clear() { ArrayResize(keys,0); }
+   bool Contains(string key) { int at=Lower(key); return at<ArraySize(keys) && keys[at]==key; }
+   void Add(string key)
+     {
+      int at=Lower(key),n=ArraySize(keys);
+      if(at<n && keys[at]==key) return;
+      ArrayResize(keys,n+1,128);
+      for(int i=n;i>at;i--) keys[i]=keys[i-1];
+      keys[at]=key;
+     }
+  };
+
 //+------------------------------------------------------------------+
 //|                                        Include\Custom\ZigZag\ZigZag.mqh |
 //|                                     Converted from TradingView v9|
@@ -1031,6 +1059,14 @@ CMarketMetrics* GetZigZagMetrics(ZigZag* zz)
 
 
 
+// Confirmation choices are exposed by the consuming indicator/EA.
+enum ENUM_MS_CONFIRMATION_MODE
+  {
+   MS_CONFIRM_HIGH_LOW = 0, // High/Low of candle A/B
+   MS_CONFIRM_CLOSE    = 1, // Close of candle A/B
+   MS_CONFIRM_OFF      = 2  // Off - original single-candle logic
+  };
+
 // Structural event tracking model
 struct StructuralEvent
   { public: StructuralEvent* operator->(){return this;} const StructuralEvent* operator->()const{return this;}
@@ -1046,9 +1082,204 @@ struct StructuralEvent
 class CMarketStructure
   { public: CMarketStructure* operator->(){return this;} const CMarketStructure* operator->()const{return this;}
 public:
+   // Program-scoped setting configured by the EA/indicator before calculations.
+   static ENUM_MS_CONFIRMATION_MODE m_confirmation_mode;
    // Internal sequence queue to process renaming rules
    StructuralEvent   m_events[5];
    int               m_events_count;
+   // Parallel to all_event_times: sweep searches retain the original pivot origin.
+   CArrayLong        m_event_pivot_start_times;
+
+   // A/B is only a candidate. Only its adjacent completed candle C may confirm it.
+   int               m_pending_direction;
+   bool              m_pending_choch;
+   int               m_pending_trend;
+   datetime          m_pending_time;
+   double            m_pending_extreme;
+   double            m_pending_confirmation_price;
+   double            m_pending_level_price;
+   datetime          m_pending_level_time;
+   datetime          m_last_closed_bar_time;
+
+   // Candle extensions move the visible boundary, not its underlying pivot anchor.
+   // The original level times remain intact for pullback/SSL/BSL/POI lookups.
+   datetime          m_target_extension_time;
+   double            m_target_extension_price;
+   datetime          m_target_extension_anchor;
+   datetime          m_protected_extension_time;
+   double            m_protected_extension_price;
+   datetime          m_protected_extension_anchor;
+
+   datetime          GetLevelLineStart(bool protectedLevel)
+     {
+      if(protectedLevel)
+         return (m_protected_extension_time != 0 &&
+                 m_protected_extension_price == protected_level_price &&
+                 m_protected_extension_anchor == protected_level_time)
+                ? m_protected_extension_time : protected_level_time;
+      return (m_target_extension_time != 0 &&
+              m_target_extension_price == target_level_price &&
+              m_target_extension_anchor == target_level_time)
+             ? m_target_extension_time : target_level_time;
+     }
+
+   void              ClearPendingBreak()
+     {
+      m_pending_direction = 0;
+      m_pending_choch = false;
+      m_pending_trend = 0;
+      m_pending_time = 0;
+      m_pending_extreme = EMPTY_VALUE;
+      m_pending_confirmation_price = EMPTY_VALUE;
+      m_pending_level_price = EMPTY_VALUE;
+      m_pending_level_time = 0;
+     }
+
+   bool              IsCompletedBar(int i, const std::vector<datetime> &time)
+     {
+      // A newer array neighbour proves closure, including session/weekend gaps.
+      if((i + 1 < ArraySize(time) && time[i + 1] > time[i]) ||
+         (i > 0 && time[i - 1] > time[i]))
+         return true;
+
+      // Closed-only engine feeds also put the completed bar at the array edge.
+      ENUM_TIMEFRAMES tf = (m_tf == PERIOD_CURRENT ? _Period : m_tf);
+      datetime closeTime = 0;
+      if(tf == PERIOD_MN1)
+        {
+         MqlDateTime boundary;
+         if(!TimeToStruct(time[i], boundary))
+            return false;
+         boundary.day = 1;
+         boundary.hour = 0;
+         boundary.min = 0;
+         boundary.sec = 0;
+         boundary.mon++;
+         if(boundary.mon > 12)
+           {
+            boundary.mon = 1;
+            boundary.year++;
+           }
+         closeTime = StructToTime(boundary);
+        }
+      else
+        {
+         int seconds = PeriodSeconds(tf);
+         if(seconds <= 0)
+            return false;
+         closeTime = time[i] + seconds;
+        }
+      return (closeTime > time[i] && closeTime <= TimeCurrent());
+     }
+
+   int               ConfirmBreak(int i, const std::vector<datetime> &time, const std::vector<double> &high, const std::vector<double> &low, const std::vector<double> &close, bool &isChoch, datetime &lineStart)
+     {
+      isChoch = false;
+      lineStart = 0;
+      // Off uses the original first-close rules without pending C or extensions.
+      if(m_confirmation_mode == MS_CONFIRM_OFF)
+        {
+         bool bullishChoch = (trend == -1 && protected_level_price != EMPTY_VALUE && close[i] > protected_level_price);
+         bool bullishBos   = (trend == 1  && target_level_price != EMPTY_VALUE && close[i] > target_level_price);
+         bool bearishChoch = (trend == 1  && protected_level_price != EMPTY_VALUE && close[i] < protected_level_price);
+         bool bearishBos   = (trend == -1 && target_level_price != EMPTY_VALUE && close[i] < target_level_price);
+         if(bullishChoch || bullishBos)
+           {
+            isChoch = bullishChoch;
+            lineStart = isChoch ? protected_level_time : target_level_time;
+            return 1;
+           }
+         if(bearishChoch || bearishBos)
+           {
+            isChoch = bearishChoch;
+            lineStart = isChoch ? protected_level_time : target_level_time;
+            return -1;
+           }
+         return 0;
+        }
+      datetime previousTime = 0;
+      if(i > 0 && time[i - 1] < time[i])
+         previousTime = time[i - 1];
+      else
+         if(i + 1 < ArraySize(time) && time[i + 1] < time[i])
+            previousTime = time[i + 1];
+
+      if(m_pending_direction != 0)
+        {
+         double levelPrice = m_pending_choch ? protected_level_price : target_level_price;
+         datetime levelTime = m_pending_choch ? protected_level_time : target_level_time;
+         // Never confirm a stale candidate, a skipped candle, or a replaced level.
+         if(previousTime == m_pending_time && trend == m_pending_trend &&
+            levelPrice == m_pending_level_price && levelTime == m_pending_level_time)
+           {
+            bool confirmed = (m_pending_direction == 1 ? close[i] > m_pending_confirmation_price : close[i] < m_pending_confirmation_price);
+            if(confirmed)
+              {
+               int direction = m_pending_direction;
+               isChoch = m_pending_choch;
+               // Capture the breached boundary's candle before clearing its extension.
+               lineStart = GetLevelLineStart(isChoch);
+               m_target_extension_time = 0;
+               if(isChoch)
+                  m_protected_extension_time = 0;
+               ClearPendingBreak();
+               return direction;
+              }
+
+            // Failed C: retain trend/history, extend only the attempted boundary
+            // to A's high / B's low (never C's wick). Preserve pivot provenance.
+            if(m_pending_choch)
+              {
+               protected_level_price = m_pending_extreme;
+               m_protected_extension_time = m_pending_time;
+               m_protected_extension_price = protected_level_price;
+               m_protected_extension_anchor = protected_level_time;
+              }
+            else
+              {
+               target_level_price = m_pending_extreme;
+               m_target_extension_time = m_pending_time;
+               m_target_extension_price = target_level_price;
+               m_target_extension_anchor = target_level_time;
+              }
+           }
+         ClearPendingBreak();
+        }
+
+      // Re-evaluate C against the resulting levels. It can start a fresh attempt
+      // (including the opposite direction), but cannot confirm itself.
+      bool bullishChoch = (trend == -1 && protected_level_price != EMPTY_VALUE && close[i] > protected_level_price);
+      bool bullishBos   = (trend == 1  && target_level_price != EMPTY_VALUE && close[i] > target_level_price);
+      bool bearishChoch = (trend == 1  && protected_level_price != EMPTY_VALUE && close[i] < protected_level_price);
+      bool bearishBos   = (trend == -1 && target_level_price != EMPTY_VALUE && close[i] < target_level_price);
+      if(last_breakout_time == 0 || time[i] > last_breakout_time)
+        {
+         if(bullishChoch || bullishBos)
+           {
+            m_pending_direction = 1;
+            m_pending_choch = bullishChoch;
+            m_pending_extreme = high[i];
+           }
+         else
+            if(bearishChoch || bearishBos)
+              {
+               m_pending_direction = -1;
+               m_pending_choch = bearishChoch;
+               m_pending_extreme = low[i];
+              }
+         if(m_pending_direction != 0)
+           {
+            m_pending_trend = trend;
+            m_pending_time = time[i];
+            // The selectable comparison never changes the wick used on failure.
+            m_pending_confirmation_price = (m_confirmation_mode == MS_CONFIRM_CLOSE)
+                                           ? close[i] : m_pending_extreme;
+            m_pending_level_price = m_pending_choch ? protected_level_price : target_level_price;
+            m_pending_level_time = m_pending_choch ? protected_level_time : target_level_time;
+           }
+        }
+      return 0;
+     }
 
    // Finds pullback swing levels strictly from confirmed pivots inside the range
    void              GetPullbackPivots(ZigZag* zz, datetime targetTime, datetime currentTime, double &pullbackHigh, datetime &pullbackHighTime, double &pullbackLow, datetime &pullbackLowTime)
@@ -1232,7 +1463,7 @@ public:
         }
      }
 
-   void              AddEvent(datetime t, string name, datetime lineStartTime, datetime lineEndTime, double linePrice)
+   void              AddEvent(datetime t, string name, datetime lineStartTime, datetime lineEndTime, double linePrice, datetime pivotStartTime = 0)
      {
       // Failsafe to prevent zero-distance overlapping events causing mislabeling / queue corruption
       if(m_events_count > 0 && m_events[4].time == t && m_events[4].name == name)
@@ -1252,6 +1483,7 @@ public:
       // Append to full continuous history
       all_event_names.Add(name);
       all_event_times.Add((long)t);
+      m_event_pivot_start_times.Add((long)(pivotStartTime != 0 ? pivotStartTime : lineStartTime));
       all_event_origin_times.Add((long)protected_level_time);
       all_event_origin_prices.Add(protected_level_price);
       all_event_prices.Add(linePrice); // Break level before protected_level_price changes.
@@ -1326,8 +1558,8 @@ public:
          RegisterBSLSweep(m_events[3].time, m_events[3].lineStartTime, m_events[3].lineEndTime, m_events[4].time);
         }
 
-      // Rule 3: BL-CHoCH between BSL-Swept and BR-CHoCH -> SSL-Swept
-      if(pri == "BSL-Swept" && prev == "BL-CHoCH" && cur == "BR-CHoCH")
+      // Rule 3: BL-BOS/BL-CHoCH between BSL-Swept and BR-CHoCH -> SSL-Swept
+      if(pri == "BSL-Swept" && (prev == "BL-CHoCH" || prev == "BL-BOS") && cur == "BR-CHoCH")
         {
          string id3 = string("BOSCHoCH_") + IntegerToString(m_events[3].time);
          if(m_showBosChoch) ObjectSetString(0, id3 + "_lbl", OBJPROP_TEXT, tf_str() + "-SSL-Swept");
@@ -1360,8 +1592,8 @@ public:
            }
         }
 
-      // Rule 4: BR-CHoCH between SSL-Swept and BL-CHoCH -> BSL-Swept
-      if(pri == "SSL-Swept" && prev == "BR-CHoCH" && cur == "BL-CHoCH")
+      // Rule 4: BR-BOS/BR-CHoCH between SSL-Swept and BL-CHoCH -> BSL-Swept
+      if(pri == "SSL-Swept" && (prev == "BR-CHoCH" || prev == "BR-BOS") && cur == "BL-CHoCH")
         {
          string id3 = string("BOSCHoCH_") + IntegerToString(m_events[3].time);
          if(m_showBosChoch) ObjectSetString(0, id3 + "_lbl", OBJPROP_TEXT, tf_str() + "-BSL-Swept");
@@ -1399,6 +1631,11 @@ public:
      }
 
 public:
+   static void       ConfigureConfirmation(ENUM_MS_CONFIRMATION_MODE mode)
+     {
+      m_confirmation_mode = mode;
+     }
+
    // --- Settings ---
    datetime          m_drawStartTime;
    bool              m_showBosChoch;
@@ -1479,6 +1716,15 @@ public:
    // --- State Reset ---
    void              ResetState()
      {
+      ClearPendingBreak();
+      m_last_closed_bar_time = 0;
+      m_target_extension_time = 0;
+      m_target_extension_price = EMPTY_VALUE;
+      m_target_extension_anchor = 0;
+      m_protected_extension_time = 0;
+      m_protected_extension_price = EMPTY_VALUE;
+      m_protected_extension_anchor = 0;
+
       trend = 1;
       protected_level_price = EMPTY_VALUE;
       protected_level_time = 0;
@@ -1518,6 +1764,7 @@ public:
       all_event_origin_times.Clear();
       all_event_origin_prices.Clear();
       all_event_times.Clear();
+      m_event_pivot_start_times.Clear();
 
       ob_bull_struct_times.Clear();
       ob_bear_struct_times.Clear();
@@ -1657,6 +1904,18 @@ public:
       if(zz == NULL || CheckPointer(zz) != POINTER_DYNAMIC)
          return 0;
 
+      // The drawn A/B candle need not be a ZigZag pivot. Keep the existing
+      // sweep pivot range anchored to the structural origin recorded at the break.
+      datetime pivotStart = lineStart;
+      for(int k = 0; k < all_event_times.Total() && k < m_event_pivot_start_times.Total(); k++)
+        {
+         if(all_event_times.At(k) == (long)sweepLineTime)
+           {
+            pivotStart = (datetime)m_event_pivot_start_times.At(k);
+            break;
+           }
+        }
+
       int pivotAIndex = -1;
       int pivotBIndex = -1;
       for(int j = 0; j < zz->pivots->Total(); j++)
@@ -1665,7 +1924,7 @@ public:
          if(p == NULL || CheckPointer(p) != POINTER_DYNAMIC || p->end == NULL || CheckPointer(p->end) != POINTER_DYNAMIC)
             continue;
 
-         if(pivotAIndex < 0 && p->end->time == lineStart)
+         if(pivotAIndex < 0 && p->end->time == pivotStart)
             pivotAIndex = j;
          if(pivotBIndex < 0 && p->start != NULL && CheckPointer(p->start) == POINTER_DYNAMIC)
            {
@@ -1723,6 +1982,18 @@ public:
    void              Update(int i, const std::vector<datetime> &time, const std::vector<double> &high, const std::vector<double> &low, const std::vector<double> &close, ZigZag* zigZag)
      {
       new_sweep_confirmed = false; // Reset on every bar
+
+      if(zigZag == NULL || i < 0 || i >= ArraySize(time) || i >= ArraySize(high) ||
+         i >= ArraySize(low) || i >= ArraySize(close))
+         return;
+      // C confirmation requires completed, unrepeated bars. Off retains the
+      // original caller-driven update timing and existing breakout-time guard.
+      if(m_confirmation_mode != MS_CONFIRM_OFF)
+        {
+         if(time[i] <= m_last_closed_bar_time || !IsCompletedBar(i, time))
+            return;
+         m_last_closed_bar_time = time[i];
+        }
 
       // --- 1. INITIALIZATION ---
       if(protected_level_price == EMPTY_VALUE && zigZag->pivots->Total() >= 3)
@@ -1826,14 +2097,17 @@ public:
         }
 
       // --- 4. BREAKOUT LOGIC & SWING EXTREME FILTER ---
-      bool isBullishChoch = (trend == -1 && protected_level_price != EMPTY_VALUE && close[i] > protected_level_price);
-      bool isBullishBos   = (trend == 1  && target_level_price != EMPTY_VALUE && close[i] > target_level_price);
-      bool isBearishChoch = (trend == 1  && protected_level_price != EMPTY_VALUE && close[i] < protected_level_price);
-      bool isBearishBos   = (trend == -1 && target_level_price != EMPTY_VALUE && close[i] < target_level_price);
+      bool confirmedChoch = false;
+      datetime eventLineStart = 0;
+      int confirmedDirection = ConfirmBreak(i, time, high, low, close, confirmedChoch, eventLineStart);
+      bool isBullishChoch = (confirmedDirection == 1 && confirmedChoch);
+      bool isBullishBos   = (confirmedDirection == 1 && !confirmedChoch);
+      bool isBearishChoch = (confirmedDirection == -1 && confirmedChoch);
+      bool isBearishBos   = (confirmedDirection == -1 && !confirmedChoch);
 
       bool crossUp = isBullishChoch || isBullishBos;
       bool crossDn = isBearishChoch || isBearishBos;
-      datetime eventLineStart = 0;
+      datetime eventPivotStart = confirmedChoch ? protected_level_time : target_level_time;
       double eventLinePrice = (isBullishChoch || isBearishChoch) ? protected_level_price : target_level_price;
 
       if(crossUp && (last_breakout_time == 0 || time[i] > last_breakout_time))
@@ -1843,12 +2117,11 @@ public:
             trend = 1;
             ev1_name = "BL-CHoCH";
             ev2_name = "";
-            eventLineStart = protected_level_time;
             if(m_showBosChoch && time[i] >= m_drawStartTime)
               {
-               datetime midTime = (datetime)MathMax(protected_level_time,m_drawStartTime) + (time[i] - (datetime)MathMax(protected_level_time,m_drawStartTime)) / 2;
+               datetime midTime = (datetime)MathMax(eventLineStart,m_drawStartTime) + (time[i] - (datetime)MathMax(eventLineStart,m_drawStartTime)) / 2;
                string id = string("BOSCHoCH_") + IntegerToString(time[i]);
-               Plotter::DrawLine(id, (datetime)MathMax(protected_level_time,m_drawStartTime), protected_level_price, time[i], protected_level_price, clrGreen, STYLE_SOLID, 2, false);
+               Plotter::DrawLine(id, (datetime)MathMax(eventLineStart,m_drawStartTime), protected_level_price, time[i], protected_level_price, clrGreen, STYLE_SOLID, 2, false);
                Plotter::DrawLabel(id+"_lbl", midTime, protected_level_price, tf_str()+"-BL-CHoCH", clrGreen, ANCHOR_LOWER);
               }
 
@@ -1874,12 +2147,11 @@ public:
               {
                ev1_name = "BL-BOS";
                ev2_name = "";
-               eventLineStart = target_level_time;
                if(m_showBosChoch && time[i] >= m_drawStartTime)
                  {
-                  datetime midTime = (datetime)MathMax(target_level_time,m_drawStartTime) + (time[i] - (datetime)MathMax(target_level_time,m_drawStartTime)) / 2;
+                  datetime midTime = (datetime)MathMax(eventLineStart,m_drawStartTime) + (time[i] - (datetime)MathMax(eventLineStart,m_drawStartTime)) / 2;
                   string id = string("BOSCHoCH_") + IntegerToString(time[i]);
-                  Plotter::DrawLine(id, (datetime)MathMax(target_level_time,m_drawStartTime), target_level_price, time[i], target_level_price, clrGreen, STYLE_SOLID, 2, false);
+                  Plotter::DrawLine(id, (datetime)MathMax(eventLineStart,m_drawStartTime), target_level_price, time[i], target_level_price, clrGreen, STYLE_SOLID, 2, false);
                   Plotter::DrawLabel(id+"_lbl", midTime, target_level_price, tf_str()+"-BL-BOS", clrGreen, ANCHOR_LOWER);
                  }
 
@@ -1902,7 +2174,7 @@ public:
          abs_low = EMPTY_VALUE;
          last_breakout_time = time[i];
 
-         AddEvent(last_breakout_time, ev1_name, eventLineStart, time[i], eventLinePrice);
+         AddEvent(last_breakout_time, ev1_name, eventLineStart, time[i], eventLinePrice, eventPivotStart);
          ProcessRenamingRules();
         }
       else
@@ -1913,12 +2185,11 @@ public:
                trend = -1;
                ev1_name = "BR-CHoCH";
                ev2_name = "";
-               eventLineStart = protected_level_time;
                if(m_showBosChoch && time[i] >= m_drawStartTime)
                  {
-                  datetime midTime = (datetime)MathMax(protected_level_time,m_drawStartTime) + (time[i] - (datetime)MathMax(protected_level_time,m_drawStartTime)) / 2;
+                  datetime midTime = (datetime)MathMax(eventLineStart,m_drawStartTime) + (time[i] - (datetime)MathMax(eventLineStart,m_drawStartTime)) / 2;
                   string id = string("BOSCHoCH_") + IntegerToString(time[i]);
-                  Plotter::DrawLine(id, (datetime)MathMax(protected_level_time,m_drawStartTime), protected_level_price, time[i], protected_level_price, clrRed, STYLE_SOLID, 2, false);
+                  Plotter::DrawLine(id, (datetime)MathMax(eventLineStart,m_drawStartTime), protected_level_price, time[i], protected_level_price, clrRed, STYLE_SOLID, 2, false);
                   Plotter::DrawLabel(id+"_lbl", midTime, protected_level_price, tf_str()+"-BR-CHoCH", clrRed, ANCHOR_UPPER);
                  }
 
@@ -1944,12 +2215,11 @@ public:
                  {
                   ev1_name = "BR-BOS";
                   ev2_name = "";
-                  eventLineStart = target_level_time;
                   if(m_showBosChoch && time[i] >= m_drawStartTime)
                     {
-                     datetime midTime = (datetime)MathMax(target_level_time,m_drawStartTime) + (time[i] - (datetime)MathMax(target_level_time,m_drawStartTime)) / 2;
+                     datetime midTime = (datetime)MathMax(eventLineStart,m_drawStartTime) + (time[i] - (datetime)MathMax(eventLineStart,m_drawStartTime)) / 2;
                      string id = string("BOSCHoCH_") + IntegerToString(time[i]);
-                     Plotter::DrawLine(id, (datetime)MathMax(target_level_time,m_drawStartTime), target_level_price, time[i], target_level_price, clrRed, STYLE_SOLID, 2, false);
+                     Plotter::DrawLine(id, (datetime)MathMax(eventLineStart,m_drawStartTime), target_level_price, time[i], target_level_price, clrRed, STYLE_SOLID, 2, false);
                      Plotter::DrawLabel(id+"_lbl", midTime, target_level_price, tf_str()+"-BR-BOS", clrRed, ANCHOR_UPPER);
                     }
 
@@ -1972,7 +2242,7 @@ public:
             abs_low = EMPTY_VALUE;
             last_breakout_time = time[i];
 
-            AddEvent(last_breakout_time, ev1_name, eventLineStart, time[i], eventLinePrice);
+            AddEvent(last_breakout_time, ev1_name, eventLineStart, time[i], eventLinePrice, eventPivotStart);
             ProcessRenamingRules();
            }
 
@@ -1991,10 +2261,14 @@ public:
       if(m_showSwingHL && time[i] >= m_drawStartTime)
         {
          color swing_line_color = get_swing_color();
+         // Only the visible swing anchor moves to A/B. Structural pivot origins
+         // used by the existing pullback and sweep rules remain unchanged.
+         datetime visible_target_time = GetLevelLineStart(false);
+         datetime visible_protected_time = GetLevelLineStart(true);
          double active_swing_high_price = (trend == -1) ? protected_level_price : target_level_price;
-         datetime active_swing_high_time  = (trend == -1) ? protected_level_time  : target_level_time;
+         datetime active_swing_high_time  = (trend == -1) ? visible_protected_time : visible_target_time;
          double active_swing_low_price  = (trend == 1)  ? protected_level_price : target_level_price;
-         datetime active_swing_low_time   = (trend == 1)  ? protected_level_time  : target_level_time;
+         datetime active_swing_low_time   = (trend == 1)  ? visible_protected_time : visible_target_time;
 
          if(active_swing_high_price != EMPTY_VALUE && active_swing_high_time != 0)
            {
@@ -2018,6 +2292,8 @@ public:
       CleanupStructuralTimes(zigZag);
      }
   };
+
+ENUM_MS_CONFIRMATION_MODE CMarketStructure::m_confirmation_mode = MS_CONFIRM_HIGH_LOW;
 
 #endif
 //+------------------------------------------------------------------+
@@ -3127,11 +3403,11 @@ public:
    static bool NeedsPivot(int count) { return count != 1; }
    static bool Expired(datetime now, datetime confirmation, int seconds)
      { return now > confirmation + seconds; }
-   static bool M1Expired(datetime lastClosedBar, datetime confirmation)
-     { return lastClosedBar > confirmation - PeriodSeconds(PERIOD_M1); }
+   static bool M1Expired(datetime lastClosedBar, datetime confirmation, ENUM_TIMEFRAMES tf=PERIOD_M1)
+     { return lastClosedBar > confirmation - PeriodSeconds(tf); }
    static bool M1Pivot(bool bull, bool high, datetime pivot, double price, datetime touch,
-                       datetime available, datetime now, double zLow, double zHigh)
-     { return high != bull && pivot >= touch - touch % 60 && price >= zLow && price <= zHigh && available > touch && available <= now; }
+                       datetime available, datetime now, double zLow, double zHigh, ENUM_TIMEFRAMES tf=PERIOD_M1)
+     { return high != bull && pivot >= touch - touch % PeriodSeconds(tf) && price >= zLow && price <= zHigh && available > touch && available <= now; }
    static bool OriginInside(datetime origin, double price, datetime created, datetime mitigation,
                             int seconds, double zLow, double zHigh, double buffer)
      {
@@ -3142,6 +3418,13 @@ public:
    // Callers restrict this to positions that are still open on the candidate symbol.
    static bool OppositeDirection(bool candidateBull, int openDirection)
      { return openDirection == (candidateBull ? -1 : 1); }
+   // Price loss of the remaining position, not net realised P/L or commissions.
+   static bool LosingPosition(int direction,double entry,double bid,double ask)
+     {
+      return MathIsValidNumber(entry) && MathIsValidNumber(bid) && MathIsValidNumber(ask) &&
+             entry>0 && bid>0 && ask>=bid && (direction==1 || direction==-1) &&
+             direction*((direction==1 ? bid : ask)-entry)<0;
+     }
    static bool Overlap(bool allowed, double tpDistance, double covered)
      { return !allowed || tpDistance <= 0.0 || covered < 0.5 * tpDistance; }
    static bool InvalidSL(bool bull, double entry, double sl)
@@ -3187,73 +3470,106 @@ struct SRejectionLB
    datetime created, mitigation, choch, available, until;
   };
 
+struct SRejectionIndMitigation
+  { public: SRejectionIndMitigation* operator->(){return this;} const SRejectionIndMitigation* operator->()const{return this;}
+   bool bull;
+   datetime time, available;
+  };
+
+struct SRejectionIndZone
+  { public: SRejectionIndZone* operator->(){return this;} const SRejectionIndZone* operator->()const{return this;}
+   string id;
+   bool bull;
+   double low,high;
+   datetime available,until,mitigated;
+  };
+
 class CTradeRejectionHistory
   { public: CTradeRejectionHistory* operator->(){return this;} const CTradeRejectionHistory* operator->()const{return this;}
 public:
    std::vector<SRejectionEvent> events;
    std::vector<SRejectionLB> zones;
-   // Sorted identity indexes; public snapshot arrays retain their append order.
-   std::vector<datetime> eventKeys;
-   std::vector<int> eventHeads;
-   std::vector<int> eventPrevious;
-   std::vector<string> zoneKeys;
-   std::vector<int> zoneHeads;
-   std::vector<int> zonePrevious;
-   int EventSlot(datetime key)
-     {
-      int lo=0,hi=ArraySize(eventKeys);
-      while(lo<hi) { int mid=(lo+hi)/2; if(eventKeys[mid]<key) lo=mid+1; else hi=mid; }
-      return lo;
-     }
-   int ZoneSlot(string key)
-     {
-      int lo=0,hi=ArraySize(zoneKeys);
-      while(lo<hi) { int mid=(lo+hi)/2; if(zoneKeys[mid]<key) lo=mid+1; else hi=mid; }
-      return lo;
-     }
-   bool PreviousEvent(datetime before,datetime now,SRejectionEvent &event)
-     {
-      for(int slot=EventSlot(before)-1;slot>=0;slot--)
-         for(int i=eventHeads[slot];i>=0;i=eventPrevious[i])
-            if(EventAt(i,now,event)) return true;
-      return false;
-     }
+   std::vector<SRejectionIndMitigation> mitigations;
+   std::vector<SRejectionIndZone> indZones;
    STradeRejection AllowWithTrace(string reason, bool diagnostics)
      {
       if(diagnostics) Print("[CHOCH AUDIT] decision=ALLOW reason=", reason);
       return CTradeRejection::Decision(TRADE_ALLOW, REJECT_NONE);
      }
 public:
-   void Reset()
+   void Reset() { ArrayResize(events, 0); ArrayResize(zones, 0); ArrayResize(mitigations,0); ArrayResize(indZones,0); }
+   void ObserveIndZone(string id,bool bull,double low,double high,datetime available,bool mitigated)
      {
-      ArrayResize(events,0); ArrayResize(zones,0);
-      ArrayResize(eventKeys,0); ArrayResize(eventHeads,0); ArrayResize(eventPrevious,0);
-      ArrayResize(zoneKeys,0); ArrayResize(zoneHeads,0); ArrayResize(zonePrevious,0);
+      if(id=="" || available<=0 || low>high) return;
+      int n=ArraySize(indZones);
+      for(int i=n-1;i>=0;i--)
+         if(indZones[i].id==id)
+           {
+            if(mitigated)
+              {
+               for(int j=i;j>=0;j--) if(indZones[j].id==id && indZones[j].mitigated==0) indZones[j].mitigated=available;
+               return;
+              }
+            if(indZones[i].mitigated>0 || (indZones[i].low==low && indZones[i].high==high)) return;
+            indZones[i].until=available; break;
+           }
+      // A zone first discovered after mitigation cannot become a pending premise.
+      if(mitigated) return;
+      ArrayResize(indZones,n+1);
+      indZones[n].id=id; indZones[n].bull=bull; indZones[n].low=low; indZones[n].high=high;
+      indZones[n].available=available; indZones[n].until=0; indZones[n].mitigated=0;
      }
+   void NearbyIndStatus(bool bull,double boundary,double distance,datetime touch,datetime now,
+                        int &matches,int &pending,datetime &lastMitigation)
+     {
+      for(int i=0;i<ArraySize(indZones);i++)
+        {
+         SRejectionIndZone z=indZones[i];
+         if(z.bull!=bull || z.available>touch || (z.until>0 && z.until<=touch) ||
+            (z.mitigated>0 && z.mitigated<=touch)) continue;
+         double gap=bull ? boundary-z.high : z.low-boundary;
+         if(gap<0 || gap>distance) continue;
+         matches++;
+         if(z.mitigated<=0 || z.mitigated>now) pending++;
+         else lastMitigation=MathMax(lastMitigation,z.mitigated);
+        }
+     }
+   // Called only for INDs recognised before the mitigating candle opened.
+   // Retain the first observation, even after the IND leaves the active registry.
+   void ObserveIndMitigation(bool bull,datetime time,datetime available)
+     {
+      if(time<=0 || available<=time) return;
+      for(int i=ArraySize(mitigations)-1;i>=0;i--)
+         if(mitigations[i].bull==bull && mitigations[i].time==time) return;
+      int n=ArraySize(mitigations); ArrayResize(mitigations,n+1);
+      mitigations[n].bull=bull; mitigations[n].time=time; mitigations[n].available=available;
+     }
+   bool MitigatedOppositeIndBetween(datetime from,datetime through,bool bull)
+     {
+      if(from<=0 || through<=from) return false;
+      for(int i=ArraySize(mitigations)-1;i>=0;i--)
+         if(mitigations[i].bull!=bull && mitigations[i].time>=from &&
+            mitigations[i].time<through && mitigations[i].available<=through) return true;
+      return false;
+     }
+   bool MitigatedOppositeInd(const SRejectionEvent &event,bool bull)
+     { return MitigatedOppositeIndBetween(event.originTime,event.available,bull); }
    void Observe(string name, datetime time, datetime available, datetime originTime, double originPrice, double linePrice = 0.0)
      {
       if(time == 0 || name == "") return;
       int n = ArraySize(events);
       // A previous event may be reclassified after a newer event is recorded.
       // Keep its source and an availability-bounded version; do not reorder the market.
-      int slot=EventSlot(time),count=ArraySize(eventKeys),previous=-1;
-      if(slot<count && eventKeys[slot]==time)
-        {
-         previous=eventHeads[slot];
-         if(events[previous].name==name) return;
-         originTime=events[previous].originTime;
-         originPrice=events[previous].originPrice;
-         events[previous].until=available;
-        }
-      else
-        {
-         ArrayResize(eventKeys,count+1); ArrayResize(eventHeads,count+1);
-         for(int j=count;j>slot;j--) { eventKeys[j]=eventKeys[j-1]; eventHeads[j]=eventHeads[j-1]; }
-         eventKeys[slot]=time;
-        }
-      eventHeads[slot]=n;
-      ArrayResize(eventPrevious,n+1); eventPrevious[n]=previous;
-      ArrayResize(events,n+1);
+      for(int i=n-1;i>=0;i--)
+         if(events[i].time==time)
+           {
+            if(events[i].name==name) return;
+            originTime=events[i].originTime;
+            originPrice=events[i].originPrice;
+            events[i].until=available;
+            break;
+           }
+      ArrayResize(events, n+1);
       events[n].name=name; events[n].time=time; events[n].available=available;
       events[n].originTime=originTime; events[n].originPrice=originPrice;
       events[n].linePrice=linePrice; events[n].until=0;
@@ -3267,12 +3583,36 @@ public:
      }
    bool Latest(datetime now, SRejectionEvent &event)
      {
-      for(int slot=ArraySize(eventKeys)-1;slot>=0;slot--)
-         for(int i=eventHeads[slot];i>=0;i=eventPrevious[i])
-            if(EventAt(i,now,event)) return true;
-      return false;
+      bool found=false;
+      for(int i=ArraySize(events)-1;i>=0;i--)
+        {
+         SRejectionEvent candidate;
+         if(!EventAt(i,now,candidate)) continue;
+         if(!found || candidate.time>event.time) { event=candidate; found=true; }
+        }
+      return found;
      }
    int ZoneCount() { return ArraySize(zones); }
+   // Qualification for a fresh IND LB in a rejection-only cluster. The causal
+   // event and its immediate successor must both belong to the new origin's
+   // direction. Availability is preserved; future structures cannot qualify it.
+   datetime FreshClusterQualification(bool bull,datetime origin,datetime cause,datetime now)
+     {
+      if(origin<=0 || cause<origin) return 0;
+      int direction=bull ? 1 : -1;
+      SRejectionEvent first,next; bool haveFirst=false,haveNext=false;
+      for(int i=0;i<ArraySize(events);i++)
+        {
+         SRejectionEvent event;
+         if(!EventAt(i,now,event)) continue;
+         if(event.time==cause) { first=event; haveFirst=true; }
+         if(event.time<=cause || StructureDirection(event.name)==0) continue;
+         if(!haveNext || event.time<next.time) { next=event; haveNext=true; }
+        }
+      if(!haveFirst || !haveNext || StructureDirection(first.name)!=direction ||
+         StructureDirection(next.name)!=direction) return 0;
+      return MathMax(first.available,next.available);
+     }
    bool ZoneAt(int index, SRejectionLB &zone)
      {
       if(index<0 || index>=ArraySize(zones)) return false;
@@ -3285,27 +3625,16 @@ public:
    void Zone(string id, bool bull, double low, double high, datetime created,
              datetime mitigation, datetime choch, datetime now, bool entryVetoed = false)
      {
-      int slot=ZoneSlot(id),count=ArraySize(zoneKeys),previous=-1;
-      if(slot<count && zoneKeys[slot]==id)
+      for(int i=ArraySize(zones)-1; i>=0; i--)
         {
-         previous=zoneHeads[slot];
-         int i=previous;
-         if(zones[i].until==0)
-           {
-            zones[i].seen=true;
-            if(zones[i].bull==bull && zones[i].low==low && zones[i].high==high &&
-               zones[i].created==created && zones[i].mitigation==mitigation && zones[i].choch==choch && zones[i].entryVetoed==entryVetoed) return;
-            zones[i].until=now;
-           }
-        }
-      else
-        {
-         ArrayResize(zoneKeys,count+1); ArrayResize(zoneHeads,count+1);
-         for(int j=count;j>slot;j--) { zoneKeys[j]=zoneKeys[j-1]; zoneHeads[j]=zoneHeads[j-1]; }
-         zoneKeys[slot]=id;
+         if(zones[i].id != id || zones[i].until != 0) continue;
+         zones[i].seen=true;
+         if(zones[i].bull==bull && zones[i].low==low && zones[i].high==high &&
+            zones[i].created==created && zones[i].mitigation==mitigation && zones[i].choch==choch && zones[i].entryVetoed==entryVetoed) return;
+         zones[i].until=now;
+         break;
         }
       int n=ArraySize(zones); ArrayResize(zones,n+1);
-      ArrayResize(zonePrevious,n+1); zonePrevious[n]=previous; zoneHeads[slot]=n;
       zones[n].entryVetoed=entryVetoed;
       zones[n].id=id; zones[n].bull=bull; zones[n].low=low; zones[n].high=high;
       zones[n].created=created; zones[n].mitigation=mitigation; zones[n].choch=choch;
@@ -3381,7 +3710,7 @@ public:
                bool produced=lb->choch==ev.time;
                bool stemmed=false;
                if(!produced)
-                  for(int v=b;v>=0;v=zonePrevious[v])
+                  for(int v=b;v>=0;v--)
                     {
                      SRejectionLB source=zones[v];
                      if(source->id!=lb->id || source->available>ev.available ||
@@ -3401,8 +3730,14 @@ public:
               }
          // Event revisions are appended out of order. Select the preceding event
          // by its structural time, using only the version available at entry.
-         SRejectionEvent previous;
-         if(!PreviousEvent(ev.time,now,previous)) break;
+         SRejectionEvent previous; bool found=false;
+         for(int e=ArraySize(events)-1;e>=0;e--)
+           {
+            SRejectionEvent candidate;
+            if(!EventAt(e,now,candidate) || candidate.time>=ev.time) continue;
+            if(!found || candidate.time>previous.time) { previous=candidate; found=true; }
+           }
+         if(!found) break;
          ev=previous;
         }
       return AllowWithTrace("NO_ACTIVE_OPPOSING_LB_LINKED_TO_STRUCTURE_CHAIN", diagnostics);
@@ -3421,6 +3756,7 @@ public:
 
 #ifndef MARCOTRADES_INDUCEMENTS_MQH
 #define MARCOTRADES_INDUCEMENTS_MQH
+
 
 
 
@@ -3522,7 +3858,8 @@ public:
    double            m_clusterTolerancePips;
    bool              m_expandBounds;
 
-   std::vector<string> m_registered_keys;
+   CArrayString      m_registered_keys;
+   CMarcoStringIndex m_registered_index;
    datetime          m_last_evaluated_pivot_time;
 
    int               FindBarIndexByTime(datetime targetTime, const std::vector<datetime> &time, int rates_total)
@@ -3587,7 +3924,7 @@ public:
    void              ResetState()
      {
       m_zones.Clear();
-      ArrayResize(m_registered_keys,0);
+      m_registered_keys.Clear(); m_registered_index.Clear();
       m_last_evaluated_pivot_time = 0;
      }
 
@@ -3596,24 +3933,9 @@ public:
       ResetState();
      }
 
-   int RegisteredIndex(string key)
+   bool              IsKeyRegistered(string key)
      {
-      int lo=0,hi=ArraySize(m_registered_keys);
-      while(lo<hi) { int mid=(lo+hi)/2; if(m_registered_keys[mid]<key) lo=mid+1; else hi=mid; }
-      return lo;
-     }
-   bool IsKeyRegistered(string key)
-     {
-      int i=RegisteredIndex(key);
-      return i<ArraySize(m_registered_keys) && m_registered_keys[i]==key;
-     }
-   void RegisterKey(string key)
-     {
-      int i=RegisteredIndex(key),n=ArraySize(m_registered_keys);
-      if(i<n && m_registered_keys[i]==key) return;
-      ArrayResize(m_registered_keys,n+1);
-      for(int k=n;k>i;k--) m_registered_keys[k]=m_registered_keys[k-1];
-      m_registered_keys[i]=key;
+      return m_registered_index.Contains(key);
      }
 
    // Registers zone with strict origin polarity and cluster suppression
@@ -3623,8 +3945,6 @@ public:
       string key = sType + string("_") + (isBull ? "BULL_" : "BEAR_") + IntegerToString((long)zTime);
       if(IsKeyRegistered(key))
          return;
-      // A registered ID is terminal: the old path returned after the same lookup.
-      // Unregistered candidates still undergo every pivot/structure validation.
       // 1. STRICT ORIGIN VALIDATION
       // Buyers' Inducement MUST strictly originate from a ZigZag Pivot LOW.
       // Sellers' Inducement MUST strictly originate from a ZigZag Pivot HIGH.
@@ -3667,7 +3987,7 @@ public:
                   existing->zoneHigh = MathMax(existing->zoneHigh, zHigh);
                   existing->zoneLow  = MathMin(existing->zoneLow, zLow);
                  }
-               RegisterKey(key); // Suppress candidate zone
+               m_registered_keys.Add(key); m_registered_index.Add(key); // Suppress candidate zone
                return;
               }
            }
@@ -3684,7 +4004,7 @@ public:
       zone->createdBarIndex = barIdx;
 
       m_zones.Add(zone);
-      RegisterKey(key);
+      m_registered_keys.Add(key); m_registered_index.Add(key);
      }
 
    // --- STEP 1: HARVEST DETECTED SMC ZONES ---
@@ -3917,7 +4237,9 @@ public:
 
    void QualifyZone(CInducementZone* zone, CMarketStructure* structure, datetime barTime, datetime knownAt)
      {
-      if(zone==NULL || zone->isInducement || zone->structureRejected ||
+      // Recognition must happen while the zone is still active. Confirmed
+      // pivots discovered after mitigation cannot create a historical IND.
+      if(zone==NULL || zone->isInducement || zone->structureRejected || zone->isMitigated ||
          zone->touchCount<MathMax(1,m_minTouches) || barTime<=zone->createdTime) return;
       zone->structureBefore=StructureDirection(structure,zone->createdTime,true);
       zone->structureAfter=StructureDirection(structure,barTime,false);
@@ -4021,7 +4343,11 @@ public:
    int               createdBarIndex;
    datetime          sweepLineTime;
    datetime          inducementOriginTime;
-   datetime          causalChochTime; // Event which initiated this LB, distinct from its origin candle.
+   datetime          causalChochTime; // Originating structural event (IND: matching CHoCH or BOS); name retained for compatibility.
+   string            sourceInducementId;
+   datetime          sourceIndKnownTime;
+   datetime          sourceIndMitigationTime;
+   datetime          registeredTime;
    datetime          guardQualifiedTime; // Structural eligibility, independent of the new-entry IND veto.
 
    bool              isMitigated;
@@ -4043,6 +4369,10 @@ public:
       sweepLineTime        = 0;
       inducementOriginTime = 0;
       causalChochTime = 0;
+      sourceInducementId = "";
+      sourceIndKnownTime = 0;
+      sourceIndMitigationTime = 0;
+      registeredTime = 0;
       guardQualifiedTime = 0;
       isMitigated          = false;
       mitigationTime       = 0;
@@ -4097,6 +4427,7 @@ struct SInducementMitigationTracker
    double            inducementLevel;
    datetime          mitigationTime;
    datetime          inducementOriginTime;
+   datetime          qualifiedTime;
    bool              chochCaptured;
 
    // Two-Step Confirmation State Tracker for 5+ prevailing structures
@@ -4113,6 +4444,7 @@ struct SInducementMitigationTracker
 class CLiquidityBlockLogic
   { public: CLiquidityBlockLogic* operator->(){return this;} const CLiquidityBlockLogic* operator->()const{return this;}
 public:
+   static bool       m_sameRule;
    double            m_symbolPoint;
    bool              m_trackSweepsAnywhere;
    bool              m_trackPostInducementCHoCH;
@@ -4151,7 +4483,8 @@ public:
 
 public:
    datetime          m_zoneStartTime;
-   CArrayObj         m_liquidity_blocks;
+   CArrayObj         m_liquidity_blocks; // Non-owning, fully qualified registration view.
+   CArrayObj         m_candidates;
    CArrayObj         m_exit_sources; // Structurally valid sources vetoed for new entries by IND overlap.
 
                      CLiquidityBlockLogic()
@@ -4162,7 +4495,8 @@ public:
       m_trackSweepsAnywhere       = true;
       m_trackPostInducementCHoCH = true;
       m_last_breakout_evaluated  = 0;
-      m_liquidity_blocks.FreeMode(true);
+      m_candidates.FreeMode(true);
+      m_liquidity_blocks.FreeMode(false);
       m_exit_sources.FreeMode(true);
      }
 
@@ -4181,6 +4515,7 @@ public:
    void              ResetState()
      {
       m_liquidity_blocks.Clear();
+      m_candidates.Clear();
       m_exit_sources.Clear();
       m_registered_lb_keys.Clear();
       ArrayResize(m_mitig_trackers, 0);
@@ -4203,6 +4538,85 @@ public:
      return false;
      }
 
+   static void ConfigureRegistration(bool sameRule=false) { m_sameRule=sameRule; }
+
+   // Count from this block's own origin. Never restart a broken sequence
+   // from a later event, or borrow another inducement's structure history.
+   datetime QualificationTime(CLiquidityBlock* lb,CMarketStructure* structure,datetime cutoff)
+     {
+      if(lb==NULL || structure==NULL || cutoff<=0) return 0;
+      bool ind=(lb->triggerType==LB_TRIGGER_BL_IND || lb->triggerType==LB_TRIGGER_BR_IND);
+      bool sweep=(lb->triggerType==LB_TRIGGER_BL_BSL || lb->triggerType==LB_TRIGGER_BR_SSL ||
+                  lb->triggerType==LB_TRIGGER_BL_IND_BSL || lb->triggerType==LB_TRIGGER_BR_IND_SSL);
+      if(!ind && !sweep) return 0;
+      int direction=lb->isBullish ? 1 : -1;
+      if((lb->isBullish && (lb->triggerType==LB_TRIGGER_BR_IND || lb->triggerType==LB_TRIGGER_BR_SSL || lb->triggerType==LB_TRIGGER_BR_IND_SSL)) ||
+         (!lb->isBullish && (lb->triggerType==LB_TRIGGER_BL_IND || lb->triggerType==LB_TRIGGER_BL_BSL || lb->triggerType==LB_TRIGGER_BL_IND_BSL))) return 0;
+      datetime origin=ind ? lb->causalChochTime : lb->sweepLineTime;
+      if(origin<=0 || origin>cutoff) return 0;
+      if(ind && (lb->sourceInducementId=="" || lb->sourceIndKnownTime<=0 ||
+                 lb->sourceIndMitigationTime<=0 || lb->sourceIndKnownTime>lb->sourceIndMitigationTime ||
+                 origin<=lb->sourceIndMitigationTime)) return 0;
+      bool found=false;
+      for(int e=0;e<structure->all_event_times.Total();e++)
+        {
+         if((datetime)structure->all_event_times.At(e)!=origin) continue;
+         string name=structure->all_event_names.At(e);
+         found=ind ? (name==(lb->isBullish ? "BL-CHoCH" : "BR-CHoCH") || name==(lb->isBullish ? "BL-BOS" : "BR-BOS")) :
+                     name==(lb->isBullish ? "BSL-Swept" : "SSL-Swept");
+         break;
+        }
+      if(!found) return 0;
+      if(sweep)
+        {
+         datetime confirmed=structure->GetSweepConfirmingChochTime(origin,!lb->isBullish);
+         if(confirmed<=origin || confirmed>cutoff) return 0;
+        }
+      int required=(sweep || m_sameRule) ? 2 : 1;
+      datetime previous=origin;
+      for(int step=0;step<required;step++)
+        {
+         datetime next=0; int nextDirection=0;
+         for(int e=0;e<structure->all_event_times.Total();e++)
+           {
+            datetime at=(datetime)structure->all_event_times.At(e);
+            if(at<=previous || at>cutoff || (next>0 && at>=next)) continue;
+            int side=CTradeRejectionHistory::StructureDirection(structure->all_event_names.At(e));
+            if(side==0) continue;
+            next=at; nextDirection=side;
+           }
+         if(next<=0 || nextDirection!=direction) return 0;
+         previous=next;
+        }
+      return previous;
+     }
+
+   datetime RegisteredQualificationTime(string id,CMarketStructure* structure,datetime cutoff)
+     {
+      for(int i=0;i<m_liquidity_blocks.Total();i++)
+        {
+         CLiquidityBlock* lb=(CLiquidityBlock*)m_liquidity_blocks.At(i);
+         if(lb!=NULL && lb->id==id) return QualificationTime(lb,structure,cutoff);
+        }
+      return 0;
+     }
+
+   void RefreshRegistration(CMarketStructure* structure,datetime cutoff,datetime available)
+     {
+      m_liquidity_blocks.Clear();
+      for(int i=0;i<m_candidates.Total();i++)
+        {
+         CLiquidityBlock* lb=(CLiquidityBlock*)m_candidates.At(i);
+         if(lb==NULL || QualificationTime(lb,structure,cutoff)<=0) continue;
+         if(lb->registeredTime<=0)
+           {
+            if(lb->isMitigated) continue;
+            lb->registeredTime=available;
+           }
+         m_liquidity_blocks.Add(lb);
+        }
+     }
+
    // Entry qualification; also used by prevention/exits when their policy input is enabled.
    datetime          EntryTriggerStructureTime(bool isBullish, ENUM_LB_TRIGGER triggerType,
                                                datetime sweepLineTime, CInducementLogic* indLogic,
@@ -4220,12 +4634,10 @@ public:
          (!isBullish && (triggerType == LB_TRIGGER_BL_BSL || triggerType == LB_TRIGGER_BL_IND_BSL)))
          return 0;
 
-      // Sweep-triggered entry setups have their own, lighter gate. The
-      // registered BSL/SSL event must still exist-> The CHoCH which renames the
-      // older line into a sweep is recognition, not the extra structure-> Require
-      // its next adjacent structural event to support the LB. No IND is required.
-      // A merged IND-BSL/IND-SSL LB follows this sweep path because it still
-      // has a concrete sweep trigger.
+      // A verified sweep counts as the first directional structure-> Its next
+      // adjacent matching structure completes the pair, including the event
+      // that confirms/renames the sweep. Never require a third structure->
+      // Combined IND-BSL/IND-SSL sources use this same sweep qualification.
       if(sweepTrigger)
         {
          if(sweepLineTime <= 0 || sweepLineTime > cutoff)
@@ -4254,7 +4666,7 @@ public:
          for(int e = 0; e < structure->all_event_times.Total(); e++)
            {
             datetime eventTime = (datetime)structure->all_event_times.At(e);
-            if(eventTime <= confirmingTime || eventTime > cutoff ||
+            if(eventTime <= sweepLineTime || eventTime > cutoff ||
                (adjacentTime > 0 && eventTime >= adjacentTime))
                continue;
 
@@ -4294,7 +4706,9 @@ public:
       if(mitigation <= 0)
          return 0;
 
-      int consecutive = 0;
+      bool waitingForAdjacent = false;
+      string requiredChoch = isBullish ? "BL-CHoCH" : "BR-CHoCH";
+      string requiredBos = isBullish ? "BL-BOS" : "BR-BOS";
       datetime lastEvent = 0;
       for(int e = 0; e < structure->all_event_times.Total(); e++)
         {
@@ -4313,16 +4727,89 @@ public:
                continue;
 
          lastEvent = eventTime;
-         if(direction == (isBullish ? 1 : -1))
-           {
-            consecutive++;
-            if(consecutive >= 2)
-               return eventTime;
-           }
-         else
-            consecutive = 0;
+         // A valid mitigated IND can start its same-TF pair with matching
+         // CHoCH OR BOS, including a CHoCH renamed to BOS. The next
+         // adjacent structure must still have the same direction.
+         if(waitingForAdjacent && direction == (isBullish ? 1 : -1))
+            return eventTime;
+         waitingForAdjacent = (name == requiredChoch || name == requiredBos);
         }
       return 0;
+     }
+
+   // Additional setup-entry gate only. A BSL/SSL is not one of the two
+   // required following structures. The recognition CHoCH or renamed BOS
+   // counts as the first; its adjacent same-direction successor is the second.
+   // Keep EntryTriggerStructureTime/GuardSourceReady unchanged for protection,
+   // and keep the existing qualification anchor for valid-touch/pivot checks.
+   bool SetupSweepEntryReady(bool isBullish, ENUM_LB_TRIGGER triggerType,
+                            datetime sweepLineTime, CMarketStructure* structure,
+                            datetime cutoff)
+     {
+      bool sweepTrigger=(triggerType==LB_TRIGGER_BL_BSL || triggerType==LB_TRIGGER_BR_SSL ||
+                         triggerType==LB_TRIGGER_BL_IND_BSL || triggerType==LB_TRIGGER_BR_IND_SSL);
+      if(!sweepTrigger) return true;
+      datetime first=EntryTriggerStructureTime(isBullish,triggerType,sweepLineTime,NULL,structure,cutoff);
+      if(first<=0) return false;
+
+      datetime second=0;
+      int secondDirection=0;
+      for(int e=0;e<structure->all_event_times.Total();e++)
+        {
+         datetime at=(datetime)structure->all_event_times.At(e);
+         if(at<=first || at>cutoff || (second>0 && at>=second)) continue;
+         string name=structure->all_event_names.At(e);
+         int direction=0;
+         if(name=="BL-BOS" || name=="BL-CHoCH" || name=="BSL-Swept") direction=1;
+         else if(name=="BR-BOS" || name=="BR-CHoCH" || name=="SSL-Swept") direction=-1;
+         if(direction==0) continue;
+         second=at;
+         secondDirection=direction;
+        }
+      return (second>0 && secondDirection==(isBullish ? 1 : -1));
+     }
+
+   // Entry-only extension for a formed, qualified IND LB. Its causal matching
+   // CHoCH or BOS follows valid IND mitigation; require one or two additional adjacent
+   // matching structures on this setup TF. Do not shift the qualification/touch
+   // anchor or change protection/exit eligibility. Merged sweep types retain
+   // their existing SetupSweepEntryReady policy.
+   bool SetupIndEntryReady(bool isBullish, ENUM_LB_TRIGGER triggerType,
+                           datetime causalTime, CMarketStructure* structure,
+                           datetime cutoff, bool applySameRuleOnBothTypeOfLBs=false)
+     {
+      if(triggerType!=LB_TRIGGER_BL_IND && triggerType!=LB_TRIGGER_BR_IND) return true;
+      if((isBullish && triggerType!=LB_TRIGGER_BL_IND) ||
+         (!isBullish && triggerType!=LB_TRIGGER_BR_IND) ||
+         structure==NULL || causalTime<=0 || causalTime>cutoff) return false;
+      bool causalFound=false;
+      for(int e=0;e<structure->all_event_times.Total();e++)
+        {
+         if((datetime)structure->all_event_times.At(e)!=causalTime) continue;
+         string name=structure->all_event_names.At(e);
+         causalFound=(name==(isBullish ? "BL-CHoCH" : "BR-CHoCH") ||
+                      name==(isBullish ? "BL-BOS" : "BR-BOS"));
+         break;
+        }
+      if(!causalFound) return false;
+      datetime previous=causalTime;
+      int requiredAdditional=(applySameRuleOnBothTypeOfLBs ? 2 : 1);
+      for(int step=0;step<requiredAdditional;step++)
+        {
+         datetime next=0;
+         int nextDirection=0;
+         for(int e=0;e<structure->all_event_times.Total();e++)
+           {
+            datetime at=(datetime)structure->all_event_times.At(e);
+            if(at<=previous || at>cutoff || (next>0 && at>=next)) continue;
+            int direction=CTradeRejectionHistory::StructureDirection(structure->all_event_names.At(e));
+            if(direction==0) continue;
+            next=at; nextDirection=direction;
+           }
+         if(next<=0 || nextDirection!=(isBullish ? 1 : -1)) return false;
+         previous=next;
+        }
+      return true;
      }
 
    // IND overlap forbids opening a trade from this source; it does not erase
@@ -4336,8 +4823,7 @@ public:
       if(!applyPolicy) return true;
       if(source->guardQualifiedTime<=0)
         {
-         datetime qualified=EntryTriggerStructureTime(source->isBullish,source->triggerType,
-                                source->sweepLineTime,inducements,structure,cutoff);
+         datetime qualified=QualificationTime(source,structure,cutoff);
          if(qualified<=0) return false;
          source->guardQualifiedTime=available;
          PrintFormat("[LB GUARD ARMED] source=%s side=%s trigger=%s structure=%s available=%s; entry remains vetoed by IND overlap",
@@ -4395,9 +4881,10 @@ public:
      }
 
    void RecordExitSource(bool bull, ENUM_LB_TRIGGER trigger, double high, double low,
-                         datetime origin, int bar, datetime sweep, datetime cause)
+                         datetime origin, int bar, datetime sweep, datetime cause,
+                         string sourceId="",datetime sourceKnown=0,datetime sourceMitigation=0)
      {
-      if(cause<=0) return; // A source must have an explicit confirmed CHoCH link.
+      if(cause<=0) return; // A source must have an explicit confirmed structural link.
       string id=string("EXIT_ONLY_LB_") +(bull ? "BULL_" : "BEAR_")+IntegerToString((long)origin)+string("_") +IntegerToString((long)cause);
       for(int i=0;i<m_exit_sources.Total();i++)
         {
@@ -4408,6 +4895,9 @@ public:
       source->id=id; source->isBullish=bull; source->triggerType=trigger;
       source->zoneHigh=high; source->zoneLow=low; source->createdTime=origin;
       source->createdBarIndex=bar; source->sweepLineTime=sweep; source->causalChochTime=cause;
+      source->sourceInducementId=sourceId;
+      source->sourceIndKnownTime=sourceKnown;
+      source->sourceIndMitigationTime=sourceMitigation;
       m_exit_sources.Add(source);
      }
 
@@ -4422,7 +4912,12 @@ public:
          for(int e=structure->all_event_times.Total()-1;e>=0;e--)
             if((datetime)structure->all_event_times.At(e)==source->causalChochTime)
               {
-               valid=structure->all_event_names.At(e)==(source->isBullish ? "BL-CHoCH" : "BR-CHoCH");
+               string name=structure->all_event_names.At(e);
+               bool indSource=(source->triggerType==LB_TRIGGER_BL_IND || source->triggerType==LB_TRIGGER_BR_IND);
+               // IND guards retain their causal link through CHoCH -> BOS
+               // renaming. Sweep-source validation keeps its existing rule.
+               valid=(name==(source->isBullish ? "BL-CHoCH" : "BR-CHoCH") ||
+                      (indSource && name==(source->isBullish ? "BL-BOS" : "BR-BOS")));
                break;
               }
          if(!valid) { m_exit_sources.Delete(i); continue; }
@@ -4433,9 +4928,13 @@ public:
      }
 
    // Register Liquidity Block with active Inducement overlap filter
-   void              RegisterLiquidityBlock(bool isBull, ENUM_LB_TRIGGER trigger, double zHigh, double zLow, datetime zTime, int barIdx, datetime sweepLineTime, CInducementLogic* indLogic, datetime indOriginTime = 0, datetime causalChoch = 0)
+   void              RegisterLiquidityBlock(bool isBull, ENUM_LB_TRIGGER trigger, double zHigh, double zLow, datetime zTime, int barIdx, datetime sweepLineTime, CInducementLogic* indLogic, datetime indOriginTime = 0, datetime causalChoch = 0,
+                                        string sourceId="", datetime sourceKnown=0, datetime sourceMitigation=0)
      {
       if(zTime < m_zoneStartTime) return;
+      bool indTrigger=(trigger==LB_TRIGGER_BL_IND || trigger==LB_TRIGGER_BR_IND);
+      if(indTrigger && (sourceId=="" || sourceKnown<=0 || sourceMitigation<=0 ||
+                        sourceKnown>sourceMitigation || causalChoch<=sourceMitigation)) return;
       // OVERLAP FILTER:
       // A BR-LB (SSL/IND) is invalid if its pivot candle originates / lies in the premises of an active BR-IND
       // A BL-LB (BSL/IND) is invalid if its pivot candle originates / lies in the premises of an active BL-IND
@@ -4452,7 +4951,7 @@ public:
                   iz->isBullish, iz->zoneLow, iz->zoneHigh, indTime, iz->mitigationTime))
               {
                // Reject new entries here, but retain the structure for protecting an existing opposite trade.
-               RecordExitSource(isBull,trigger,zHigh,zLow,zTime,barIdx,sweepLineTime,causalChoch);
+               RecordExitSource(isBull,trigger,zHigh,zLow,zTime,barIdx,sweepLineTime,causalChoch,sourceId,sourceKnown,sourceMitigation);
                return;
               }
            }
@@ -4460,9 +4959,9 @@ public:
 
       // Check if already registered
       double zoneTolerance = MathMax(m_symbolPoint, 1e-10);
-      for(int i = 0; i < m_liquidity_blocks.Total(); i++)
+      for(int i = 0; i < m_candidates.Total(); i++)
         {
-         CLiquidityBlock* exist = (CLiquidityBlock*)m_liquidity_blocks.At(i);
+         CLiquidityBlock* exist = (CLiquidityBlock*)m_candidates.At(i);
          if(exist != NULL && CheckPointer(exist) == POINTER_DYNAMIC && CTradeRejection::SameLB(isBull, zTime, zLow, zHigh, exist->isBullish, exist->createdTime, exist->zoneLow, exist->zoneHigh, zoneTolerance))
            {
             if(exist->triggerType != LB_TRIGGER_BL_IND_BSL && exist->triggerType != LB_TRIGGER_BR_IND_SSL)
@@ -4479,7 +4978,13 @@ public:
                         exist->triggerType = trigger;
               }
 
-            if(causalChoch > 0) exist->causalChochTime = causalChoch;
+            if(causalChoch > 0 && exist->causalChochTime<=0) exist->causalChochTime = causalChoch;
+            if(sourceId!="" && exist->sourceInducementId=="")
+              {
+               exist->sourceInducementId=sourceId;
+               exist->sourceIndKnownTime=sourceKnown;
+               exist->sourceIndMitigationTime=sourceMitigation;
+              }
             if(sweepLineTime > 0 && exist->sweepLineTime == 0)
                exist->sweepLineTime = sweepLineTime;
 
@@ -4505,8 +5010,11 @@ public:
       lb->sweepLineTime        = sweepLineTime;
       lb->inducementOriginTime = indOriginTime;
       lb->causalChochTime = causalChoch;
+      lb->sourceInducementId=sourceId;
+      lb->sourceIndKnownTime=sourceKnown;
+      lb->sourceIndMitigationTime=sourceMitigation;
 
-      m_liquidity_blocks.Add(lb);
+      m_candidates.Add(lb);
       m_registered_lb_keys.Add(key);
      }
 
@@ -4566,12 +5074,12 @@ public:
       for(int s = 0; s < ms->swept_bsl_times.Total(); s++)
         {
          datetime sweptTime = (datetime)ms->swept_bsl_times.At(s);
-         for(int i = m_liquidity_blocks.Total() - 1; i >= 0; i--)
+         for(int i = m_candidates.Total() - 1; i >= 0; i--)
            {
-            CLiquidityBlock* lb = (CLiquidityBlock*)m_liquidity_blocks.At(i);
+            CLiquidityBlock* lb = (CLiquidityBlock*)m_candidates.At(i);
             if(lb != NULL && lb->triggerType == LB_TRIGGER_BR_IND && lb->sweepLineTime == sweptTime)
               {
-               m_liquidity_blocks.Delete(i);
+               m_candidates.Delete(i);
               }
            }
         }
@@ -4580,19 +5088,19 @@ public:
       for(int s = 0; s < ms->swept_ssl_times.Total(); s++)
         {
          datetime sweptTime = (datetime)ms->swept_ssl_times.At(s);
-         for(int i = m_liquidity_blocks.Total() - 1; i >= 0; i--)
+         for(int i = m_candidates.Total() - 1; i >= 0; i--)
            {
-            CLiquidityBlock* lb = (CLiquidityBlock*)m_liquidity_blocks.At(i);
+            CLiquidityBlock* lb = (CLiquidityBlock*)m_candidates.At(i);
             if(lb != NULL && lb->triggerType == LB_TRIGGER_BL_IND && lb->sweepLineTime == sweptTime)
               {
-               m_liquidity_blocks.Delete(i);
+               m_candidates.Delete(i);
               }
            }
         }
 
-      for(int i = m_liquidity_blocks.Total() - 1; i >= 0; i--)
+      for(int i = m_candidates.Total() - 1; i >= 0; i--)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)m_liquidity_blocks.At(i);
+         CLiquidityBlock* lb = (CLiquidityBlock*)m_candidates.At(i);
          if(lb == NULL || CheckPointer(lb) != POINTER_DYNAMIC)
             continue;
 
@@ -4615,7 +5123,7 @@ public:
                   if(m_registered_lb_keys.At(k) == sweep_key || m_registered_lb_keys.At(k) == lb->id)
                      m_registered_lb_keys.Delete(k);
                  }
-               m_liquidity_blocks.Delete(i);
+               m_candidates.Delete(i);
               }
            }
          else
@@ -4692,7 +5200,8 @@ public:
       for(int z = 0; z < indLogic->m_zones.Total(); z++)
         {
          CInducementZone* ind = (CInducementZone*)indLogic->m_zones.At(z);
-         if(ind == NULL || CheckPointer(ind) != POINTER_DYNAMIC || !ind->isInducement || !ind->isMitigated || ind->mitigationTime == 0)
+         if(ind == NULL || CheckPointer(ind) != POINTER_DYNAMIC || !ind->isInducement || !ind->isMitigated || ind->mitigationTime == 0 ||
+            ind->qualifiedTime<=0 || ind->qualifiedTime>ind->mitigationTime)
             continue;
 
          bool alreadyTracked = false;
@@ -4714,6 +5223,7 @@ public:
             m_mitig_trackers[sz].inducementLevel      = ind->isBullish ? ind->zoneLow : ind->zoneHigh;
             m_mitig_trackers[sz].mitigationTime       = ind->mitigationTime;
             m_mitig_trackers[sz].inducementOriginTime = ind->createdTime;
+            m_mitig_trackers[sz].qualifiedTime = ind->qualifiedTime;
             m_mitig_trackers[sz].chochCaptured        = false;
             m_mitig_trackers[sz].waitingForBOS        = false;
             m_mitig_trackers[sz].chochTime            = 0;
@@ -4761,7 +5271,7 @@ public:
                if(ms->trend == 1 && (ms->ev1_name == "BL-BOS" || ms->ev2_name == "BL-BOS"))
                  {
                   RegisterLiquidityBlock(true, LB_TRIGGER_BL_IND, m_mitig_trackers[t].pendingZHigh, m_mitig_trackers[t].pendingZLow,
-                                         m_mitig_trackers[t].pendingProtTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, m_mitig_trackers[t].chochTime);
+                                         m_mitig_trackers[t].pendingProtTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, m_mitig_trackers[t].chochTime, m_mitig_trackers[t].inducementId, m_mitig_trackers[t].qualifiedTime, m_mitig_trackers[t].mitigationTime);
                   m_mitig_trackers[t].chochCaptured = true;
                   m_mitig_trackers[t].waitingForBOS = false;
                  }
@@ -4793,7 +5303,7 @@ public:
                        }
                      else
                        {
-                        RegisterLiquidityBlock(true, LB_TRIGGER_BL_IND, zHigh, zLow, protTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, ms->ev1_name == "BL-CHoCH" ? boTime : 0);
+                        RegisterLiquidityBlock(true, LB_TRIGGER_BL_IND, zHigh, zLow, protTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, ((ms->ev1_name == "BL-CHoCH" || ms->ev1_name == "BL-BOS") ? boTime : 0), m_mitig_trackers[t].inducementId, m_mitig_trackers[t].qualifiedTime, m_mitig_trackers[t].mitigationTime);
                         m_mitig_trackers[t].chochCaptured = true;
                        }
                     }
@@ -4811,7 +5321,7 @@ public:
                if(ms->trend == -1 && (ms->ev1_name == "BR-BOS" || ms->ev2_name == "BR-BOS"))
                  {
                   RegisterLiquidityBlock(false, LB_TRIGGER_BR_IND, m_mitig_trackers[t].pendingZHigh, m_mitig_trackers[t].pendingZLow,
-                                         m_mitig_trackers[t].pendingProtTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, m_mitig_trackers[t].chochTime);
+                                         m_mitig_trackers[t].pendingProtTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, m_mitig_trackers[t].chochTime, m_mitig_trackers[t].inducementId, m_mitig_trackers[t].qualifiedTime, m_mitig_trackers[t].mitigationTime);
                   m_mitig_trackers[t].chochCaptured = true;
                   m_mitig_trackers[t].waitingForBOS = false;
                  }
@@ -4843,7 +5353,7 @@ public:
                        }
                      else
                        {
-                        RegisterLiquidityBlock(false, LB_TRIGGER_BR_IND, zHigh, zLow, protTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, ms->ev1_name == "BR-CHoCH" ? boTime : 0);
+                        RegisterLiquidityBlock(false, LB_TRIGGER_BR_IND, zHigh, zLow, protTime, current_i, boTime, indLogic, m_mitig_trackers[t].inducementOriginTime, ((ms->ev1_name == "BR-CHoCH" || ms->ev1_name == "BR-BOS") ? boTime : 0), m_mitig_trackers[t].inducementId, m_mitig_trackers[t].qualifiedTime, m_mitig_trackers[t].mitigationTime);
                         m_mitig_trackers[t].chochCaptured = true;
                        }
                     }
@@ -4854,9 +5364,9 @@ public:
      }
    void              UpdateLBMitigations(int current_i, const std::vector<datetime> &time, const std::vector<double> &high, const std::vector<double> &low)
      {
-      for(int i = 0; i < m_liquidity_blocks.Total(); i++)
+      for(int i = 0; i < m_candidates.Total(); i++)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)m_liquidity_blocks.At(i);
+         CLiquidityBlock* lb = (CLiquidityBlock*)m_candidates.At(i);
          if(lb == NULL || CheckPointer(lb) != POINTER_DYNAMIC || lb->isMitigated)
             continue;
 
@@ -4890,9 +5400,9 @@ public:
          return;
       int p_total = zz->pivots->Total();
 
-      for(int i = 0; i < m_liquidity_blocks.Total(); i++)
+      for(int i = 0; i < m_candidates.Total(); i++)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)m_liquidity_blocks.At(i);
+         CLiquidityBlock* lb = (CLiquidityBlock*)m_candidates.At(i);
          if(lb == NULL || CheckPointer(lb) != POINTER_DYNAMIC || lb->isMitigated)
             continue;
 
@@ -4939,17 +5449,22 @@ public:
      {
       if(zz != NULL) m_zoneStartTime = zz->zoneStartTime;
       if(time[current_i] < m_zoneStartTime) return;
+      m_liquidity_blocks.Clear();
       ProcessSweptAnywhere(current_i, time, high, low, ms, sp, zz, indLogic);
       SyncInducementMitigations(indLogic);
       ProcessPostInducementCHoCH(current_i, time, high, low, ms, sp, indLogic);
       UpdateLBMitigations(current_i, time, high, low);
       UpdateLBTouches(current_i, time, high, low, zz);
       RefreshExitSources(ms,time[current_i],high[current_i],low[current_i]);
+      int seconds=PeriodSeconds(ms!=NULL ? ms->m_tf : (ENUM_TIMEFRAMES)_Period);
+      RefreshRegistration(ms,time[current_i],time[current_i]+seconds);
 
       if(ms != NULL && CheckPointer(ms) == POINTER_DYNAMIC)
          m_last_breakout_evaluated = ms->last_breakout_time;
      }
   };
+
+bool CLiquidityBlockLogic::m_sameRule=false;
 
 #endif
 //+------------------------------------------------------------------+
@@ -5055,24 +5570,27 @@ public:
       events[n].name=name; events[n].bull=StringFind(name,"BL-")>=0;
       events[n].time=time; events[n].available=available; events[n].until=0;
      }
-   bool Inside(bool bull, double price, datetime at, double &low, double &high, string &id)
+   bool Inside(bool bull, double price, datetime at, double &low, double &high, string &id, double spread=0.0)
      {
+      // Expand only filter geometry; source zones and drawings remain unchanged.
+      double padding=MathMax(0.0,spread);
       bool found=false; low=0; high=0; id="";
       for(int i=0;i<ArraySize(zones);i++)
         {
          if(zones[i].bull!=bull || zones[i].available>at ||
             (zones[i].until>0 && at>=zones[i].until) ||
-            price<zones[i].low || price>zones[i].high) continue;
-         if(!found) { low=zones[i].low; high=zones[i].high; id=zones[i].id; }
-         else { low=MathMin(low,zones[i].low); high=MathMax(high,zones[i].high); }
+            price<zones[i].low-padding || price>zones[i].high+padding) continue;
+         if(!found) { low=zones[i].low-padding; high=zones[i].high+padding; id=zones[i].id; }
+         else { low=MathMin(low,zones[i].low-padding); high=MathMax(high,zones[i].high+padding); }
          found=true;
         }
       return found;
      }
    void Audit(string symbol, ENUM_TIMEFRAMES tf, bool bull, datetime now, double price,
-              ENUM_TIMEFRAMES sourceTF=PERIOD_M1)
+              ENUM_TIMEFRAMES sourceTF=PERIOD_M1, double spread=0.0)
      {
       if(!CheckPrice()) return;
+      double padding=MathMax(0.0,spread);
       int active=0, nearest=-1, ended=-1;
       double distance=0.0;
       for(int i=0;i<ArraySize(zones);i++)
@@ -5080,22 +5598,22 @@ public:
          if(zones[i].bull!=bull || zones[i].available>now) continue;
          if(zones[i].until>0 && now>=zones[i].until)
            {
-            if(price>=zones[i].low && price<=zones[i].high &&
+            if(price>=zones[i].low-padding && price<=zones[i].high+padding &&
                (ended<0 || zones[i].until>zones[ended].until)) ended=i;
             continue;
            }
          active++;
-         double gap=MathMax(zones[i].low-price,MathMax(price-zones[i].high,0.0));
+         double gap=MathMax(zones[i].low-padding-price,MathMax(price-zones[i].high-padding,0.0));
          if(nearest<0 || gap<distance) { nearest=i; distance=gap; }
         }
-      Print(StringFormat("[IND CHECK] %s setup=%s source=%s at=%s %s entry=%.8f known_through=%s active=%d nearest=%s bounds=[%.8f,%.8f] inside=%s",
+      Print(StringFormat("[IND CHECK] %s setup=%s source=%s at=%s %s entry=%.8f known_through=%s active=%d nearest=%s filter_bounds=[%.8f,%.8f] padding=%.8f inside=%s",
                   symbol,EnumToString(tf),EnumToString(sourceTF),TimeToString(now,TIME_DATE|TIME_SECONDS),bull ? "BUY" : "SELL",price,
                   TimeToString(knownThrough,TIME_DATE|TIME_SECONDS),active,nearest<0 ? "none" : zones[nearest].id,
-                  nearest<0 ? 0.0 : zones[nearest].low,nearest<0 ? 0.0 : zones[nearest].high,
+                  nearest<0 ? 0.0 : zones[nearest].low-padding,nearest<0 ? 0.0 : zones[nearest].high+padding,padding,
                   nearest>=0 && distance==0.0 ? "yes" : "no"));
       if(ended>=0)
          PrintFormat("[IND CHECK] source=%s historical overlapping IND=%s bounds=[%.8f,%.8f] stopped being active at=%s; not an active entry blocker.",
-                     EnumToString(sourceTF),zones[ended].id,zones[ended].low,zones[ended].high,TimeToString(zones[ended].until,TIME_DATE|TIME_SECONDS));
+                     EnumToString(sourceTF),zones[ended].id,zones[ended].low-padding,zones[ended].high+padding,TimeToString(zones[ended].until,TIME_DATE|TIME_SECONDS));
      }
    static void Wait(SMarcoIndWait &state, datetime pivot, datetime available,
                     datetime now, double low, double high)
@@ -5105,22 +5623,22 @@ public:
       state.rejectedAvailable=available; state.low=low; state.high=high;
      }
    bool SkipPivot(SMarcoIndWait &state, bool bull, datetime pivot, double price,
-                  datetime available, string &id, ENUM_TIMEFRAMES pivotTF=PERIOD_M1)
+                  datetime available, string &id, ENUM_TIMEFRAMES pivotTF=PERIOD_M1, double spread=0.0)
      {
       double low=0,high=0;
       // Was the pivot formed inside an IND known at that candle's close?
       // Do not erase that fact if the IND is swept before pivot confirmation.
       datetime formed=pivot+PeriodSeconds(pivotTF);
       if(formed>available) formed=available;
-      if(!CheckPivot() || !Inside(bull,price,formed,low,high,id)) return false;
+      if(!CheckPivot() || !Inside(bull,price,formed,low,high,id,spread)) return false;
       Wait(state,pivot,available,available,low,high);
       return true;
      }
    bool SkipPrice(SMarcoIndWait &state, bool bull, datetime pivot, datetime available,
-                  datetime now, double price, string &id)
+                  datetime now, double price, string &id, double spread=0.0)
      {
       double low=0,high=0;
-      if(!CheckPrice() || !Inside(bull,price,now,low,high,id)) return false;
+      if(!CheckPrice() || !Inside(bull,price,now,low,high,id,spread)) return false;
       Wait(state,pivot,available,now,low,high);
       return true;
      }
@@ -5129,6 +5647,7 @@ public:
      {
       if(!Enabled() || !state.waiting) return true;
       if(pivot<=state.rejectedPivot || available<=state.rejectedAvailable || pivot<state.since) return false;
+      // Stored wait bounds include the spread padding at rejection.
       // The original blocking IND remains the threshold even after it is swept.
       if(bull ? (price>=state.low || price<=setupLow) : (price<=state.high || price>=setupHigh)) return false;
       datetime knownAt=now>0 ? now : available;
@@ -5153,12 +5672,235 @@ public:
 ENUM_MARCO_IND_ENTRY_FILTER CMarcoIndEntryFilter::mode=IND_ENTRY_OFF;
 #endif
 
+// Independent opposing-LB entry wait policy. No orders and no future candle data.
+#ifndef MARCO_OPPOSING_LB_ENTRY_MQH
+#define MARCO_OPPOSING_LB_ENTRY_MQH
+
+
+enum ENUM_MARCO_OPPOSING_LB_ENTRY_FILTER
+  {
+   OPPOSING_LB_ENTRY_OFF = 0,        // Off
+   OPPOSING_LB_ENTRY_PIVOT = 1,      // Pivot inside setup TF or entry TF opposing LB
+   OPPOSING_LB_ENTRY_PRICE = 2,      // Entry price inside setup TF or entry TF opposing LB
+   OPPOSING_LB_ENTRY_EITHER = 3      // Pivot OR entry price inside either TF opposing LB
+  };
+
+struct SMarcoOpposingLBWait
+  { public: SMarcoOpposingLBWait* operator->(){return this;} const SMarcoOpposingLBWait* operator->()const{return this;}
+   bool waiting;
+   datetime since, rejectedPivot, rejectedAvailable;
+   double low, high;
+  };
+
+struct SMarcoEntryOpposingLB
+  { public: SMarcoEntryOpposingLB* operator->(){return this;} const SMarcoEntryOpposingLB* operator->()const{return this;}
+   string id;
+   bool bull, seen;
+   double low, high;
+   datetime available, until;
+  };
+struct SMarcoOpposingLBChoch
+  { public: SMarcoOpposingLBChoch* operator->(){return this;} const SMarcoOpposingLBChoch* operator->()const{return this;}
+   bool bull;
+   string name;
+   datetime time, available, until;
+  };
+
+class CMarcoOpposingLBEntryFilter
+  { public: CMarcoOpposingLBEntryFilter* operator->(){return this;} const CMarcoOpposingLBEntryFilter* operator->()const{return this;}
+public:
+   static ENUM_MARCO_OPPOSING_LB_ENTRY_FILTER mode;
+   std::vector<SMarcoEntryOpposingLB> zones;
+   std::vector<SMarcoOpposingLBChoch> events;
+public:
+   double lastLow, lastHigh;
+   datetime knownThrough;
+   CMarcoOpposingLBEntryFilter() { lastLow=0; lastHigh=0; knownThrough=0; }
+   void Clear()
+     { ArrayResize(zones,0); ArrayResize(events,0); lastLow=0; lastHigh=0; knownThrough=0; }
+   static void Configure(ENUM_MARCO_OPPOSING_LB_ENTRY_FILTER selected) { mode=selected; }
+   static bool Enabled() { return mode!=OPPOSING_LB_ENTRY_OFF; }
+   static bool CheckPivot() { return mode==OPPOSING_LB_ENTRY_PIVOT || mode==OPPOSING_LB_ENTRY_EITHER; }
+   static bool CheckPrice() { return mode==OPPOSING_LB_ENTRY_PRICE || mode==OPPOSING_LB_ENTRY_EITHER; }
+   static void Reset(SMarcoOpposingLBWait &state)
+     {
+      state.waiting=false; state.since=0; state.rejectedPivot=0;
+      state.rejectedAvailable=0; state.low=0; state.high=0;
+     }
+
+   void Capture(CLiquidityBlockLogic* lbs, CMarketStructure* ms, datetime available, double low, double high)
+     {
+      if(!Enabled()) return;
+      Begin(low,high);
+      for(int group=0;group<2;group++)
+        {
+         int count=group==0 ? lbs->m_liquidity_blocks.Total() : lbs->m_exit_sources.Total();
+         for(int i=0;i<count;i++)
+           {
+            CLiquidityBlock* lb=group==0 ? (CLiquidityBlock*)lbs->m_liquidity_blocks.At(i) : (CLiquidityBlock*)lbs->m_exit_sources.At(i);
+            if(lb!=NULL && !lb->isMitigated)
+               Zone(lb->id,lb->isBullish,lb->zoneLow,lb->zoneHigh,available);
+           }
+        }
+      End(available);
+      int count=ms->all_event_names.Total();
+      for(int e=MathMax(0,count-3);e<count;e++)
+         Observe(ms->all_event_names.At(e),(datetime)ms->all_event_times.At(e),available);
+     }
+
+   void Begin(double low, double high)
+     {
+      lastLow=low; lastHigh=high;
+      for(int i=0;i<ArraySize(zones);i++) zones[i].seen=false;
+     }
+   // Version bounds as they become known, so catch-up never uses future zones.
+   void Zone(string id, bool bull, double low, double high, datetime available)
+     {
+      if(!Enabled()) return;
+      for(int i=ArraySize(zones)-1;i>=0;i--)
+         if(zones[i].id==id && zones[i].until==0)
+           {
+            if(zones[i].bull==bull && zones[i].low==low && zones[i].high==high)
+              { zones[i].seen=true; return; }
+            zones[i].until=available;
+            break;
+           }
+      int n=ArraySize(zones); ArrayResize(zones,n+1);
+      zones[n].id=id; zones[n].bull=bull; zones[n].low=low; zones[n].high=high;
+      zones[n].available=available; zones[n].until=0; zones[n].seen=true;
+     }
+   void End(datetime available)
+     {
+      knownThrough=available;
+      for(int i=0;i<ArraySize(zones);i++)
+         if(!zones[i].seen && zones[i].until==0) zones[i].until=available;
+     }
+   void Observe(string name, datetime time, datetime available)
+     {
+      if(!Enabled() || time==0 || name=="") return;
+      // Preserve event revisions: a CHoCH renamed as a sweep cannot release a wait.
+      int n=ArraySize(events);
+      for(int i=n-1;i>=0;i--)
+         if(events[i].time==time)
+           {
+            if(events[i].name==name) return;
+            events[i].until=available;
+            break;
+           }
+      ArrayResize(events,n+1);
+      events[n].name=name; events[n].bull=StringFind(name,"BL-")>=0;
+      events[n].time=time; events[n].available=available; events[n].until=0;
+     }
+   bool Inside(bool bull, double price, datetime at, double &low, double &high, string &id, double spread=0.0)
+     {
+      // Expand only filter geometry; source zones and drawings remain unchanged.
+      double padding=MathMax(0.0,spread);
+      bool found=false; low=0; high=0; id="";
+      for(int i=0;i<ArraySize(zones);i++)
+        {
+         if(zones[i].bull==bull || zones[i].available>at ||
+            (zones[i].until>0 && at>=zones[i].until) ||
+            price<zones[i].low-padding || price>zones[i].high+padding) continue;
+         if(!found) { low=zones[i].low-padding; high=zones[i].high+padding; id=zones[i].id; }
+         else { low=MathMin(low,zones[i].low-padding); high=MathMax(high,zones[i].high+padding); }
+         found=true;
+        }
+      return found;
+     }
+   void Audit(string symbol, ENUM_TIMEFRAMES tf, bool bull, datetime now, double price,
+              ENUM_TIMEFRAMES sourceTF=PERIOD_M1, double spread=0.0)
+     {
+      if(!CheckPrice()) return;
+      double padding=MathMax(0.0,spread);
+      int active=0, nearest=-1, ended=-1;
+      double distance=0.0;
+      for(int i=0;i<ArraySize(zones);i++)
+        {
+         if(zones[i].bull==bull || zones[i].available>now) continue;
+         if(zones[i].until>0 && now>=zones[i].until)
+           {
+            if(price>=zones[i].low-padding && price<=zones[i].high+padding &&
+               (ended<0 || zones[i].until>zones[ended].until)) ended=i;
+            continue;
+           }
+         active++;
+         double gap=MathMax(zones[i].low-padding-price,MathMax(price-zones[i].high-padding,0.0));
+         if(nearest<0 || gap<distance) { nearest=i; distance=gap; }
+        }
+      Print(StringFormat("[OPPOSING LB CHECK] %s setup=%s source=%s at=%s %s entry=%.8f known_through=%s active=%d nearest=%s filter_bounds=[%.8f,%.8f] padding=%.8f inside=%s",
+                  symbol,EnumToString(tf),EnumToString(sourceTF),TimeToString(now,TIME_DATE|TIME_SECONDS),bull ? "BUY" : "SELL",price,
+                  TimeToString(knownThrough,TIME_DATE|TIME_SECONDS),active,nearest<0 ? "none" : zones[nearest].id,
+                  nearest<0 ? 0.0 : zones[nearest].low-padding,nearest<0 ? 0.0 : zones[nearest].high+padding,padding,
+                  nearest>=0 && distance==0.0 ? "yes" : "no"));
+      if(ended>=0)
+         PrintFormat("[OPPOSING LB CHECK] source=%s historical overlapping opposing LB=%s bounds=[%.8f,%.8f] stopped being active at=%s; not an active entry blocker.",
+                     EnumToString(sourceTF),zones[ended].id,zones[ended].low-padding,zones[ended].high+padding,TimeToString(zones[ended].until,TIME_DATE|TIME_SECONDS));
+     }
+   static void Wait(SMarcoOpposingLBWait &state, datetime pivot, datetime available,
+                    datetime now, double low, double high)
+     {
+      if(state.waiting) { low=MathMin(low,state.low); high=MathMax(high,state.high); }
+      state.waiting=true; state.since=now; state.rejectedPivot=pivot;
+      state.rejectedAvailable=available; state.low=low; state.high=high;
+     }
+   bool SkipPivot(SMarcoOpposingLBWait &state, bool bull, datetime pivot, double price,
+                  datetime available, string &id, ENUM_TIMEFRAMES pivotTF=PERIOD_M1, double spread=0.0)
+     {
+      double low=0,high=0;
+      // Was the pivot formed inside an opposing LB known at that candle's close?
+      // Do not erase that fact if the opposing LB is swept before pivot confirmation.
+      datetime formed=pivot+PeriodSeconds(pivotTF);
+      if(formed>available) formed=available;
+      if(!CheckPivot() || !Inside(bull,price,formed,low,high,id,spread)) return false;
+      Wait(state,pivot,available,available,low,high);
+      return true;
+     }
+   bool SkipPrice(SMarcoOpposingLBWait &state, bool bull, datetime pivot, datetime available,
+                  datetime now, double price, string &id, double spread=0.0)
+     {
+      double low=0,high=0;
+      if(!CheckPrice() || !Inside(bull,price,now,low,high,id,spread)) return false;
+      Wait(state,pivot,available,now,low,high);
+      return true;
+     }
+   bool Ready(const SMarcoOpposingLBWait &state, bool bull, datetime pivot, double price,
+              datetime available, double setupLow, double setupHigh, datetime now=0)
+     {
+      if(!Enabled() || !state.waiting) return true;
+      if(pivot<=state.rejectedPivot || available<=state.rejectedAvailable || pivot<state.since) return false;
+      // Stored wait bounds include the spread padding at rejection.
+      // The original blocking opposing LB remains the threshold even after it is swept.
+      if(bull ? (price>=state.low || price<=setupLow) : (price<=state.high || price>=setupHigh)) return false;
+      datetime knownAt=now>0 ? now : available;
+      int latest=-1;
+      for(int i=ArraySize(events)-1;i>=0;i--)
+        {
+         if(events[i].available>knownAt || (events[i].until>0 && knownAt>=events[i].until) ||
+            StringFind(events[i].name,"CHoCH")<0) continue;
+         if(latest<0 || events[i].time>events[latest].time) latest=i;
+        }
+      // A newer opposing CHoCH cancels the older directional permission, including
+      // one arriving between pivot formation and confirmation or order submission.
+      return latest>=0 && events[latest].bull==bull && events[latest].available>state.since &&
+             events[latest].available<=pivot;
+     }
+   static bool Broken(const SMarcoOpposingLBWait &state, bool bull, double low, double high,
+                      double setupLow, double setupHigh)
+     {
+      return Enabled() && state.waiting && (bull ? low<setupLow : high>setupHigh);
+     }
+  };
+ENUM_MARCO_OPPOSING_LB_ENTRY_FILTER CMarcoOpposingLBEntryFilter::mode=OPPOSING_LB_ENTRY_OFF;
+#endif
+
 // Shared partial-exit policy with durable target extensions. Kind: 0=LB, 1=IND, 2=RR, 3=RR+1.
 #ifndef MARCO_STAGED_TP_MQH
 #define MARCO_STAGED_TP_MQH
+#define MARCO_TP_CAPACITY 256
+#define MARCO_OPPOSING_TF_SLOTS 21 // Setup, M1, and 19 native intermediate TFs.
 struct SMarcoOpposingSequence
   { public: SMarcoOpposingSequence* operator->(){return this;} const SMarcoOpposingSequence* operator->()const{return this;}
-   datetime seen[2];
+   datetime seen[MARCO_OPPOSING_TF_SLOTS];
    int step, tf;
    datetime firstEvent;
    bool firstProfit, pending;
@@ -5166,14 +5908,20 @@ struct SMarcoOpposingSequence
    double closed[2], price[2];
    datetime time[2];
   };
+struct SMarcoProfitGiveback
+  { public: SMarcoProfitGiveback* operator->(){return this;} const SMarcoProfitGiveback* operator->()const{return this;}
+   bool profitBooked, armed, done, pending;
+   double peakR, lastQuote, closed, price;
+   datetime quoteTime, confirmed, time;
+  };
 struct SMarcoTPPlan
   { public: SMarcoTPPlan* operator->(){return this;} const SMarcoTPPlan* operator->()const{return this;}
    int count, direction;
    double entry, initialSL, remaining, realizedR;
    bool breakeven;
-   int kind[3];
-   double price[3], fraction[3], closed[3], exitPrice[3];
-   datetime exitTime[3], vicinityTime[3];
+   int kind[MARCO_TP_CAPACITY];
+   double price[MARCO_TP_CAPACITY], fraction[MARCO_TP_CAPACITY], closed[MARCO_TP_CAPACITY], exitPrice[MARCO_TP_CAPACITY];
+   datetime exitTime[MARCO_TP_CAPACITY], vicinityTime[MARCO_TP_CAPACITY];
    // Index 0 = one-time half exit; index 1 = emergency full exit.
    double structureClosed[2], structurePrice[2];
    datetime structureTime[2];
@@ -5181,6 +5929,10 @@ struct SMarcoTPPlan
    int extensionCount;
    datetime extensionTime;
    SMarcoOpposingSequence sequence;
+   datetime reversalEntryEvent; // Exact first CHoCH used after an opposing-LB wait.
+   int reversalEntryTF;        // M1 normally; setup TF for the strong-momentum sequence.
+   bool reversalEntryDone;      // Its immediate continuation has been resolved.
+   SMarcoProfitGiveback giveback;
   };
 
 // Kept outside the fixed-size plan so indicator cache records remain serializable.
@@ -5193,10 +5945,42 @@ class CMarcoStagedTP
   { public: CMarcoStagedTP* operator->(){return this;} const CMarcoStagedTP* operator->()const{return this;}
 public:
    static string Name(int kind)
-     { return kind == 0 ? "LB" : (kind == 1 ? "IND" : (kind == 2 ? "RR" : "RR+1")); }
+     {
+      if(kind>=4) return IntegerToString(kind-3)+"R";
+      return kind == 0 ? "LB" : (kind == 1 ? "IND" : (kind == 2 ? "RR" : "RR+1"));
+     }
 
    static bool ValidTarget(int direction, double entry, double price)
      { return MathIsValidNumber(price) && price > 0.0 && direction * (price-entry) > 0.0; }
+
+   // Zone selection must use the same executable target geometry as Build.
+   // A raw zone at 1R can be below 1R after spread adjustment / tick rounding.
+   static double AdjustTarget(bool buy,double price,double spreadAdjustment,double tickSize,int digits)
+     {
+      double adjusted=price-(buy ? 1 : -1)*spreadAdjustment;
+      double units=adjusted/tickSize;
+      return NormalizeDouble((buy ? MathFloor(units+1e-8) : MathCeil(units-1e-8))*tickSize,digits);
+     }
+
+   static bool ZoneTargetAtLeastOneR(bool buy,double entry,double risk,double price,
+                                    double spreadAdjustment,double tickSize,int digits)
+     {
+      if(!MathIsValidNumber(entry) || !MathIsValidNumber(risk) || risk<=0 ||
+         !MathIsValidNumber(tickSize) || tickSize<=0 || !MathIsValidNumber(spreadAdjustment) ||
+         spreadAdjustment<0 || !ValidTarget(buy ? 1 : -1,entry,price)) return false;
+      double target=AdjustTarget(buy,price,spreadAdjustment,tickSize,digits);
+      return ValidTarget(buy ? 1 : -1,entry,target) &&
+             (buy ? target-entry : entry-target)+MathMax(1.0,risk)*1e-10>=risk;
+     }
+
+   static bool ZoneTargetsBelowOneR(const SMarcoTPPlan &plan)
+     {
+      double risk=MathAbs(plan.entry-plan.initialSL);
+      for(int i=0;i<plan.count;i++)
+         if(plan.kind[i]<2 && plan.direction*(plan.price[i]-plan.entry)+MathMax(1.0,risk)*1e-10<risk)
+            return true;
+      return false;
+     }
 
    static void Add(SMarcoTPPlan &plan, int kind, double price, double fraction)
      {
@@ -5236,15 +6020,30 @@ public:
         }
       else
         {
+         if(rr!=1.0)
+           {
+            // Fixed-size arrays preserve binary indicator-cache serialization.
+            if(rr>MARCO_TP_CAPACITY) return false;
+            int stages=(int)MathCeil(rr);
+            double share=1.0/stages;
+            for(int i=0;i<stages;i++)
+              {
+               bool last=(i==stages-1);
+               double multiple=last ? rr : i+1.0;
+               Add(plan,last ? 2 : i+4,entry+plan.direction*multiple*risk,
+                   last ? 1.0-share*(stages-1) : share);
+              }
+           }
+         else
+           {
          Add(plan, 2, fallback, 0.75);
          Add(plan, 3, entry + plan.direction * (rr+1.0) * risk, 0.25);
+           }
         }
       for(int i=0; i<plan.count; i++)
         {
-         double adjusted = plan.price[i] - plan.direction * spreadAdjustment;
          // Round towards entry, preserving the existing spread-adjustment option.
-         double units = adjusted / tickSize;
-         plan.price[i] = NormalizeDouble((buy ? MathFloor(units+1e-8) : MathCeil(units-1e-8))*tickSize, digits);
+         plan.price[i] = AdjustTarget(buy,plan.price[i],spreadAdjustment,tickSize,digits);
          // Do not silently turn an invalid adjusted TP into a different target.
          if(!ValidTarget(plan.direction, entry, plan.price[i])) return false;
         }
@@ -5310,6 +6109,8 @@ public:
 
    static int Primary(const SMarcoTPPlan &plan)
      {
+      // Equal ladder portions retain the final fallback TP for overlap progress.
+      if(plan.count>1 && plan.kind[0]>=4) return plan.count-1;
       int p=0;
       for(int i=1; i<plan.count; i++) if(plan.fraction[i]>plan.fraction[p]) p=i;
       return p;
@@ -5323,10 +6124,26 @@ public:
       for(int i=0;i<plan.count;i++)
          if(plan.kind[i]>=2)
            {
-            double multiple=rr+(plan.kind[i]==3 ? 1.0 : 0.0);
+            double multiple=plan.kind[i]>=4 ? plan.kind[i]-3.0 : rr+(plan.kind[i]==3 ? 1.0 : 0.0);
             double units=(fill+plan.direction*(multiple*risk-adjustment))/tickSize;
             plan.price[i]=NormalizeDouble((plan.direction==1 ? MathFloor(units+1e-8) : MathCeil(units-1e-8))*tickSize,digits);
            }
+     }
+
+   // Fit entry-time ladder allocations to executable original-volume shares.
+   // Rounding residue stays at the final TP; never submit a sub-minimum close.
+   static void FitLadderVolumes(SMarcoTPPlan &plan,double lots,double step,double minimum)
+     {
+      if(plan.count<2 || plan.kind[0]<4 || lots<=0 || step<=0 || minimum<=0) return;
+      double allocated=0;
+      for(int i=0;i<plan.count-1;i++)
+        {
+         double part=NormalizeDouble(MathFloor(lots*plan.fraction[i]/step+1e-8)*step,8);
+         if(part+1e-9<minimum || lots-allocated-part+1e-9<minimum) part=0;
+         plan.fraction[i]=part/lots;
+         allocated+=part;
+        }
+      plan.fraction[plan.count-1]=(lots-allocated)/lots;
      }
 
    static double Lots(double maximum, double step, double minimum)
@@ -5344,6 +6161,9 @@ public:
       if(stage>=0) fraction=MathMin(fraction, plan.fraction[stage]-plan.closed[stage]);
       if(fraction<=1e-9) return 0;
       double reward=fraction*plan.direction*(price-plan.entry)/MathAbs(plan.entry-plan.initialSL);
+      // A losing/BE partial does not disable profit protection, even if the
+      // trade's cumulative realized P/L is negative after a later winning fill.
+      if(reward>0) { plan.giveback.profitBooked=true; plan.giveback.pending=false; }
       plan.realizedR+=reward;
       plan.remaining=MathMax(0.0,plan.remaining-fraction);
       if(stage>=0)
@@ -5356,7 +6176,7 @@ public:
          // their own stop rules; preserve their existing later-TP behaviour.
          bool otherScenario=!normalTarget || plan.extensionCount>0 ||
                             plan.structureClosed[0]>0 || plan.structureClosed[1]>0 ||
-                            plan.sequence.closed[0]>0 || plan.sequence.closed[1]>0;
+                            plan.sequence.closed[0]>0 || plan.sequence.closed[1]>0 || plan.giveback.closed>0;
          // Until another scenario intervenes, fractions are the frozen entry
          // allocations: 50/25/25 or 75/25. The exception is two fully closed
          // quarter targets: together they protect the remaining half at BE.
@@ -5380,8 +6200,93 @@ public:
       return lots+1e-9>=minimum && remainingLots-lots+1e-9>=minimum ? lots : 0.0;
      }
 
+   // Only used immediately after entry, before any exit/management mutation.
+   static bool RefreshEntryZoneTargets(SMarcoTPPlan &plan,double lb,double ind,double rr,int priority,
+                                       double adjustment,double tickSize,int digits)
+     {
+      if(plan.remaining!=1.0 || plan.realizedR!=0.0) return false;
+      SMarcoTPPlan replacement;
+      if(!Build(replacement,plan.direction==1,plan.entry,plan.initialSL,lb,ind,rr,priority,
+                adjustment,tickSize,digits)) return false;
+      replacement.reversalEntryEvent=plan.reversalEntryEvent;
+      replacement.reversalEntryTF=plan.reversalEntryTF;
+      replacement.reversalEntryDone=plan.reversalEntryDone;
+      plan=replacement;
+      return true;
+     }
+
    static double HalfLots(double remainingLots, double step, double minimum)
      { return PartialLots(remainingLots,0.5,step,minimum); }
+
+   static double FloatingR(const SMarcoTPPlan &plan, double quote)
+     { return plan.direction*(quote-plan.entry)/MathAbs(plan.entry-plan.initialSL); }
+
+   static bool GivebackEligible(const SMarcoTPPlan &plan)
+     { return plan.remaining>1e-9 && !plan.giveback.profitBooked && !plan.giveback.done; }
+
+   static void GivebackObserve(SMarcoTPPlan &plan, double quote, double fallbackRR)
+     {
+      if(!GivebackEligible(plan) || quote<=0 || fallbackRR<=0 ||
+         !MathIsValidNumber(quote) || MathAbs(plan.entry-plan.initialSL)<=0) return;
+      double r=FloatingR(plan,quote);
+      plan.giveback.peakR=MathMax(plan.giveback.peakR,r);
+      if(r>fallbackRR*0.5+1e-10) plan.giveback.armed=true;
+     }
+
+   static bool GivebackProfitable(const SMarcoTPPlan &plan, double quote)
+     {
+      return MathIsValidNumber(quote) && quote>0 && MathIsValidNumber(plan.entry) && plan.entry>0 &&
+             (plan.direction==1 || plan.direction==-1) && plan.direction*(quote-plan.entry)>0;
+     }
+
+   static bool GivebackReady(SMarcoTPPlan &plan, double quote, datetime now)
+     {
+      if(!GivebackEligible(plan) || !plan.giveback.pending || now<plan.giveback.confirmed) return false;
+      if(!GivebackProfitable(plan,quote))
+        {
+         // Retain eligibility/peak, but require a fresh profitable entry-TF confirmation.
+         plan.giveback.pending=false;
+         return false;
+        }
+      return true;
+     }
+
+   static void GivebackConfirm(SMarcoTPPlan &plan, double closingQuote, datetime closedAt)
+     {
+      if(!GivebackEligible(plan) || !plan.giveback.armed || plan.giveback.pending ||
+         !GivebackProfitable(plan,closingQuote)) return;
+      if(plan.giveback.peakR-FloatingR(plan,closingQuote)>=1.0-1e-10)
+        { plan.giveback.pending=true; plan.giveback.confirmed=closedAt; }
+     }
+
+   // The first quote of a new entry candle confirms the PREVIOUS entry candle's last
+   // executable quote. A new-candle peak must never leak into that decision.
+   static void GivebackTick(SMarcoTPPlan &plan, datetime now, double quote, double fallbackRR, int candleSeconds=60)
+     {
+      if(!GivebackEligible(plan) || candleSeconds<=0 || now<=0 || now<plan.giveback.quoteTime) return;
+      if(plan.giveback.quoteTime>0 && now/candleSeconds>plan.giveback.quoteTime/candleSeconds)
+         GivebackConfirm(plan,plan.giveback.lastQuote,(plan.giveback.quoteTime/candleSeconds+1)*candleSeconds);
+      GivebackObserve(plan,quote,fallbackRR);
+      plan.giveback.lastQuote=quote; plan.giveback.quoteTime=now;
+     }
+
+   static void GivebackFill(SMarcoTPPlan &plan, double lots, double price, datetime time,
+                            double originalLots, double step, double minimum)
+     {
+      if(lots<=0 || originalLots<=0) return;
+      double fraction=MathMin(lots/originalLots,plan.remaining);
+      if(fraction<=1e-9) return;
+      // Reuse allocation redistribution without consuming CHoCH/sequence exits
+      // or requesting a new breakeven stop.
+      double oldClosed[2],oldPrice[2]; datetime oldTime[2];
+      for(int i=0;i<2;i++) { oldClosed[i]=plan.structureClosed[i]; oldPrice[i]=plan.structurePrice[i]; oldTime[i]=plan.structureTime[i]; }
+      StructureExit(plan,false,fraction,price,time,originalLots,step,minimum,false);
+      for(int i=0;i<2;i++) { plan.structureClosed[i]=oldClosed[i]; plan.structurePrice[i]=oldPrice[i]; plan.structureTime[i]=oldTime[i]; }
+      double prior=plan.giveback.closed;
+      plan.giveback.price=(plan.giveback.price*prior+price*fraction)/(prior+fraction);
+      plan.giveback.closed+=fraction; plan.giveback.time=time;
+      plan.giveback.done=true; plan.giveback.pending=false;
+     }
 
    static void StructureExit(SMarcoTPPlan &plan, bool full, double fraction, double price,
                              datetime time, double originalLots, double step, double minimum,
@@ -5551,8 +6456,19 @@ class CMarcoRawExitHistory
   { public: CMarcoRawExitHistory* operator->(){return this;} const CMarcoRawExitHistory* operator->()const{return this;}
 public:
    static void Capture(CMarketStructure* ms, CLiquidityBlockLogic* lbs, datetime available,
-                       CTradeRejectionHistory &history)
+                       CTradeRejectionHistory &history,CInducementLogic *ind=NULL)
      {
+      if(ind!=NULL)
+         for(int z=0;z<ind->m_zones.Total();z++)
+           {
+            CInducementZone *zone=(CInducementZone*)ind->m_zones.At(z);
+            if(zone!=NULL && zone->isInducement && zone->qualifiedTime>0 && zone->qualifiedTime<=available)
+               history.ObserveIndZone(zone->id,zone->isBullish,zone->zoneLow,zone->zoneHigh,available,zone->isMitigated);
+            if(zone==NULL || !zone->isInducement || !zone->isMitigated ||
+               zone->qualifiedTime<=0 || zone->qualifiedTime>zone->mitigationTime ||
+               zone->mitigationTime>=available) continue;
+            history.ObserveIndMitigation(zone->isBullish,zone->mitigationTime,available);
+           }
       int n=ms->all_event_names.Total();
       for(int e=MathMax(0,n-3);e<n;e++)
          history.Observe(ms->all_event_names.At(e),(datetime)ms->all_event_times.At(e),available,
@@ -5560,11 +6476,11 @@ public:
       history.BeginZones();
       for(int group=0;group<2;group++)
         {
-         int count=group==0 ? lbs->m_exit_sources.Total() : lbs->m_liquidity_blocks.Total();
+         int count=group==0 ? lbs->m_exit_sources.Total() : lbs->m_candidates.Total();
          for(int i=0;i<count;i++)
            {
             CLiquidityBlock* lb=group==0 ? (CLiquidityBlock*)lbs->m_exit_sources.At(i) :
-                                         (CLiquidityBlock*)lbs->m_liquidity_blocks.At(i);
+                                         (CLiquidityBlock*)lbs->m_candidates.At(i);
             if(lb!=NULL) history.Zone(lb->id,lb->isBullish,lb->zoneLow,lb->zoneHigh,lb->createdTime,
                                      lb->mitigationTime,lb->causalChochTime,available,group==0);
            }
@@ -5591,6 +6507,12 @@ struct SMarcoSequenceSignal
 class CMarcoOpposingSequence
   { public: CMarcoOpposingSequence* operator->(){return this;} const CMarcoOpposingSequence* operator->()const{return this;}
 public:
+   static bool SeparateOrigin(const SRejectionEvent &first,const SRejectionEvent &next)
+     {
+      return first.available>0 && next.available>first.available && next.time>=first.available &&
+             next.originTime>=first.available && next.originTime<=next.time;
+     }
+
    static int Direction(string name)
      {
       if(name=="BL-BOS" || name=="BL-CHoCH" || name=="BSL-Swept") return 1;
@@ -5614,12 +6536,60 @@ public:
       return false;
      }
 
+   // The first linked event may already be known when the position opens.
+   // Consult its entry-time version, never a link/label discovered afterwards.
+   // No historical partial is invented: only its adjacent post-entry opposing
+   // event can request a full close, and only at an executable losing price.
+   static bool PreEntryContinuation(CTradeRejectionHistory &history, int slot,
+                                     ENUM_TIMEFRAMES tf, int direction, double entry,
+                                     double executionPrice, datetime opened, datetime now,
+                                     SMarcoOpposingSequence &state, SMarcoSequenceSignal &result)
+     {
+      if(state.step!=0 || state.pending || now<=opened || direction*(executionPrice-entry)>=0) return false;
+      SRejectionEvent first; bool found=false;
+      for(int i=0;i<history.EventCount();i++)
+        {
+         SRejectionEvent event;
+         if(!history.EventAt(i,opened,event) || Direction(event.name)==0) continue;
+         if(!found || event.time>first.time) { first=event; found=true; }
+        }
+      string id;
+      if(!found || first.time>=opened || Direction(first.name)!=-direction ||
+         !Source(history,first,-direction,tf,id)) return false;
+      // A later reclassification reversing the first event cancels its chain.
+      bool stillOpposing=false;
+      SRejectionEvent next; found=false;
+      for(int i=0;i<history.EventCount();i++)
+        {
+         SRejectionEvent event;
+         if(!history.EventAt(i,now,event)) continue;
+         if(event.time==first.time) stillOpposing=Direction(event.name)==-direction;
+         if(event.time<=first.time || Direction(event.name)==0) continue;
+         // Overlapping like structures cannot complete the pair. An opposing
+         // interruption still cancels it, even when its own pivot overlaps.
+         if(Direction(event.name)==-direction && !SeparateOrigin(first,event)) continue;
+         if(!found || event.time<next.time) { next=event; found=true; }
+        }
+      if(!stillOpposing || !found || next.available<=opened || next.time<=state.seen[slot] ||
+         Direction(next.name)!=-direction) return false;
+      state.seen[slot]=next.time;
+      state.step=2; state.tf=(int)tf; state.firstEvent=first.time; state.firstProfit=false;
+      state.pending=true; state.share=1.0; state.requestedLots=0;
+      result->action=2; result->step=2; result->tf=(int)tf; result->eventTime=next.time;
+      result->lbId=id; result->share=1.0; result->profit=false;
+      PrintFormat("[PRE-ENTRY OPPOSING CONTINUATION] source=%s LB=%s first=%s opened=%s second=%s region=SL share=100%%",
+                  EnumToString(tf),id,TimeToString(first.time,TIME_DATE|TIME_SECONDS),
+                  TimeToString(opened,TIME_DATE|TIME_SECONDS),TimeToString(next.time,TIME_DATE|TIME_SECONDS));
+      return true;
+     }
+
    static SMarcoSequenceSignal Advance(CTradeRejectionHistory &history, SMarcoOpposingSequence &state,
                                        int slot, ENUM_TIMEFRAMES tf, int direction, double entry,
-                                       double executionPrice, datetime opened, datetime now)
+                                       double executionPrice, datetime opened, datetime now, bool checkPreEntry=true)
      {
       SMarcoSequenceSignal result; ZeroMemory(result);
       if(state.pending || state.step>=2 || (state.step==1 && state.tf!=(int)tf)) return result;
+      if(checkPreEntry && PreEntryContinuation(history,slot,tf,direction,entry,executionPrice,opened,now,state,result)) return result;
       // Select by event time, not insertion order: label revisions are appended
       // to history but must never become another first/second structure->
       for(int pass=0;pass<history.EventCount();pass++)
@@ -5637,16 +6607,21 @@ public:
          int opposing=-direction;
          if(state.step==1)
            {
+            SRejectionEvent firstEvent; bool haveFirst=false;
             for(int i=0;i<history.EventCount();i++)
               {
                SRejectionEvent first;
-               if(history.EventAt(i,now,first) && first.time==state.firstEvent && Direction(first.name)!=opposing)
-                 { state.step=2; return result; }
+               if(history.EventAt(i,now,first) && first.time==state.firstEvent)
+                 {
+                  if(Direction(first.name)!=opposing) { state.step=2; return result; }
+                  firstEvent=first; haveFirst=true;
+                 }
               }
             // The next structural event must be adjacent on the SAME timeframe.
             // A return to the trade's direction cancels the outstanding second exit.
+            if(Direction(next.name)!=opposing) { state.step=2; return result; }
+            if(!haveFirst || !SeparateOrigin(firstEvent,next)) continue;
             state.step=2;
-            if(Direction(next.name)!=opposing) return result;
             result->profit=direction*(executionPrice-entry)>0;
             result->share=result->profit ? (state.firstProfit ? 0.25 : 0.0) : 1.0;
            }
@@ -5686,6 +6661,7 @@ public:
    std::vector<string> entryPolicyIds;
    std::vector<datetime> entryPolicyTimes;
    bool applyEntryPolicyToPreventionExits;
+   ENUM_TIMEFRAMES frame;
 
    int KnownIndex(string id)
      {
@@ -5718,8 +6694,7 @@ public:
         }
       if(entryPolicyTimes[index]<=0)
         {
-         datetime structureTime=lbs->EntryTriggerStructureTime(lb->isBullish,lb->triggerType,
-                                      lb->sweepLineTime,ind,ms,cutoff);
+         datetime structureTime=lbs->QualificationTime(lb,ms,cutoff);
          if(structureTime>0)
             entryPolicyTimes[index]=available;
         }
@@ -5730,8 +6705,10 @@ public:
    CTradeRejectionHistory rejectionHistory;
    CTradeRejectionHistory rawExitHistory;
    CMarcoIndEntryFilter indEntry;
+   CMarcoOpposingLBEntryFilter opposingLBEntry;
    CMarcoM1LBContext()
      {
+      frame=PERIOD_M1;
       ms = new CMarketStructure();
       ms->Init(false, false, PERIOD_M1);
       ds = new CDemandSupplyLogic();
@@ -5759,8 +6736,10 @@ public:
    void Init(bool sweeps, bool postInd, int minTouches, double proximity,
              bool strictOrigin, bool mergeClusters, double tolerance, bool expandBounds,
              bool checkDS, bool checkOB, bool checkSP, bool checkFZ, bool checkBB, double symbolPoint,
-             bool applyEntryPolicy=false)
+             bool applyEntryPolicy=false, ENUM_TIMEFRAMES entryFrame=PERIOD_M1)
      {
+      frame=entryFrame;
+      ms->Init(false,false,frame);
       applyEntryPolicyToPreventionExits=applyEntryPolicy;
       ind->Init(minTouches, proximity, checkDS, checkOB, checkSP, checkFZ, checkBB,
                strictOrigin, mergeClusters, tolerance, expandBounds);
@@ -5796,7 +6775,8 @@ public:
       bb->UpdateMitigation(high, low, barTime);
       ind->Process(i, times, opens, highs, lows, closes, zz, ms, ds, sp, ob, fz, bb, pipSize);
       lbs->Process(i, times, highs, lows, ms, sp, ind, zz);
-      datetime available = barTime + PeriodSeconds(PERIOD_M1);
+      datetime available = barTime + PeriodSeconds(frame);
+      opposingLBEntry.Capture(lbs,ms,available,low,high);
       indEntry.Begin(low,high);
       for(int z=0;z<ind->m_zones.Total();z++)
         {
@@ -5823,26 +6803,26 @@ public:
             rejectionHistory.Zone(source->id,source->isBullish,source->zoneLow,source->zoneHigh,source->createdTime,
                                   source->mitigationTime,source->causalChochTime,available,true);
         }
-      for(int b = 0; b < lbs->m_liquidity_blocks.Total(); b++)
+      for(int b = 0; b < lbs->m_candidates.Total(); b++)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)lbs->m_liquidity_blocks.At(b);
+         CLiquidityBlock* lb = (CLiquidityBlock*)lbs->m_candidates.At(b);
          if(lb != NULL && EntryPolicyReady(lb,barTime,available))
             rejectionHistory.Zone(lb->id, lb->isBullish, lb->zoneLow, lb->zoneHigh, lb->createdTime,
                                   lb->mitigationTime, lb->causalChochTime, available);
         }
       rejectionHistory.EndZones(available);
-      CMarcoRawExitHistory::Capture(ms,lbs,available,rawExitHistory);
+      CMarcoRawExitHistory::Capture(ms,lbs,available,rawExitHistory,ind);
       // A zone's origin can predate its confirmation. Never backdate its availability.
-      for(int b = 0; b < lbs->m_liquidity_blocks.Total(); b++)
+      for(int b = 0; b < lbs->m_candidates.Total(); b++)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)lbs->m_liquidity_blocks.At(b);
+         CLiquidityBlock* lb = (CLiquidityBlock*)lbs->m_candidates.At(b);
          if(lb == NULL || KnownIndex(lb->id) >= 0)
             continue;
          int n = ArraySize(knownIds);
          ArrayResize(knownIds, n + 1);
          ArrayResize(availableTimes, n + 1);
          knownIds[n] = lb->id;
-         availableTimes[n] = barTime + PeriodSeconds(PERIOD_M1);
+         availableTimes[n] = barTime + PeriodSeconds(frame);
         }
      }
 
@@ -5850,9 +6830,9 @@ public:
                            datetime now, double buffer, string &opposingId)
      {
       opposingId = "";
-      for(int b = 0; b < lbs->m_liquidity_blocks.Total(); b++)
+      for(int b = 0; b < lbs->m_candidates.Total(); b++)
         {
-         CLiquidityBlock* lb = (CLiquidityBlock*)lbs->m_liquidity_blocks.At(b);
+         CLiquidityBlock* lb = (CLiquidityBlock*)lbs->m_candidates.At(b);
          if(lb == NULL || lb->isBullish == candidateIsBull)
             continue;
          int known = KnownIndex(lb->id);
@@ -5864,7 +6844,7 @@ public:
             continue;
          // Match the existing origin rule, using M1 for the mitigation candle.
          if(CTradeRejection::OriginInside(originTime, originPrice, lb->createdTime, lb->mitigationTime,
-                                           PeriodSeconds(PERIOD_M1), lb->zoneLow, lb->zoneHigh, buffer))
+                                           PeriodSeconds(frame), lb->zoneLow, lb->zoneHigh, buffer))
            {
             opposingId = lb->id;
             return true;

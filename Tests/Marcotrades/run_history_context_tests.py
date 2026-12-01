@@ -43,8 +43,8 @@ gate = back.index('if(!CMarcoHistoryContext::TradingWindow(run_time[i],m_startWi
 assert back.rfind('FeedM1EntryBar(', 0, gate) > back.index('for(int i=nextBar;i<run_copy;i++)')
 assert gate < back.index('ResolveClosedBar(run_time[closed_i]')
 for tf in ['m_tradeTF', 'm_tpTF']:
-    assert f'CopyTime(m_symbol, {tf}, startTime, endTime' in back
-assert 'CopyRates(m_symbol, PERIOD_M1, startTime, endTime' in back
+    assert f'g_marcoCalculations.Columns(m_symbol,{tf},startTime,endTime' in back
+assert 'g_marcoCalculations.Rates(m_symbol, PERIOD_M1, startTime, endTime' in back
 assert 'CopyRates(_Symbol, tf, historyStart, g_windowEnd' in indicator
 assert 'HasPriorContext(rates[0].time,InpStartWindow)' in indicator
 

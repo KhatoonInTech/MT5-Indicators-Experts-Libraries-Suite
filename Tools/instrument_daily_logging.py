@@ -43,7 +43,13 @@ if __name__ == '__main__':
             overloads.append(f'{template}\nvoid MarcoDailyPrint({params}) {{ Print({args}); g_marcoDailyLog.Write({joined}); }}')
             overloads.append(f'{template}\nvoid MarcoDailyPrintFormat(string format,{params}) {{ string message=StringFormat(format,{args}); Print(message); g_marcoDailyLog.Write(message); }}')
         text=header.read_text(encoding='utf-8')
-        text=text.replace('// DAILY_LOG_OVERLOADS','\n'.join(overloads))
+        # Replace only generated overloads; preserve the buffering policy above.
+        start = text.find('// Overloads are generated below')
+        end = text.find('#define Print MarcoDailyPrint', start)
+        if start >= 0 and end >= 0:
+            text = text[:start] + '// Overloads are generated below by Tools/instrument_daily_logging.py.\n' + '\n'.join(overloads) + '\n\n' + text[end:]
+        else:
+            text=text.replace('// DAILY_LOG_OVERLOADS','\n'.join(overloads))
         header.write_text(text,encoding='utf-8')
         programs=list((ROOT/'Experts/Custom EAs').rglob('*.mq5'))+list((ROOT/'Indicators/Custom').rglob('*.mq5'))
         for path in programs+list((ROOT/'Include/Custom').rglob('*.mqh')):

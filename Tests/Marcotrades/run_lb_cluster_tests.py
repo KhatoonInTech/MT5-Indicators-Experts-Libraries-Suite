@@ -60,8 +60,10 @@ int checks=0;
 mock_instance=r'''
 struct Frame{datetime at;bool active=true,mitigated=false,entry=false;};
 struct Context{int i=0;bool prepared=false;};
+const int REPLAY_PENDING_HISTORY=0;
 class CMarcoBacktestInstance {public:
  static CMarcoLBEntryClusters s_clusters;
+ int m_replayState=0;
  Context *m_sim=nullptr;bool m_simComplete=false,m_simFailed=false,failInit=false;
  int tf;string id;std::vector<Frame> frames;double lo=100,hi=110;int side=-1;
  int entries=0,prepares=0;std::vector<datetime> executed;

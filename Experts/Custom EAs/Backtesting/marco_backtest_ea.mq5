@@ -8,8 +8,9 @@
 //|                 With Overlapping Trade Concurrency Control       |
 //+------------------------------------------------------------------+
 #property copyright "Marcotrades SMC Architecture"
-#property version   "1.75"
+#property version   "1.90"
 
+#include <Custom\Marcotrades\ind_distance_engine.mqh>
 #include <Custom\Marcotrades\marco_backtest.mqh>
 #include <Custom\General\WA_agent.mqh>
 #include <Custom\General\report.mqh>
@@ -23,34 +24,43 @@ enum ENUM_SL_LOCATION
   };
 #endif
 
+input group "Market Structure Confirmation"
+input ENUM_MS_CONFIRMATION_MODE InpMSConfirmationMode = MS_CONFIRM_OFF; // Compare candle C close with
+
 input group "=== Strategy Simulator Config ==="
-input datetime        InpStartWindow              = D'2026.11.18 00:00'; // Backtest Start Window (Date/Time)
-input datetime        InpEndWindow                = D'2026.11.18 23:59'; // Backtest End Window (0 for Current Time)
+input datetime        InpStartWindow              = D'2026.11.25 00:00'; // Backtest Start Window (Date/Time)
+input datetime        InpEndWindow                = D'2026.11.25 23:59'; // Backtest End Window (0 for Current Time)
 input double          InpStartingCapital          = 500;               // Simulated Starting Capital ($)
 input double          InpMaxRiskPercent           = 25.0;                // Risk per trade (% of selected capital)
 input ENUM_MARCO_RISK_CAPITAL InpRiskCapital = RISK_CAPITAL_FREE_MARGIN; // Capital used by InpMaxRiskPercent
-input bool            InpAllowOverlappingTrades = true; // Allow same-direction overlap (open trade >= 50% TP; never opposite)
+input bool            InpAllowOverlappingTrades = true; // Allow same-direction overlap at >=50% TP; qualified loss reversal is separate
 input bool InpPreferLowerTFLB = true; // Prefer deeper qualified LTF LB overlapping same-direction HTF LB
-input double          InpSLBufferPips             = 75.0;                 // SL Buffer outside Liquidity Block (Pips)
+input bool            InpWaitForOutermostLBTouch = true; // Wait for outermost nearby same-side setup-TF LB
+input ENUM_MARCO_SL_BUFFER_MODE InpSLBufferMode = SL_BUFFER_PRICE_PERCENTAGE; // SL buffer mode
+input double InpSLBufferPercent = 0.2; // PricePercentage: % of entry price beyond SL anchor
+input double          InpSLBufferPips             = 75.0;                 // PipSize SL buffer and existing entry tolerances (pips)
 input string InpPipSizeOverrides = ""; // Price per pip overrides: US500=0.1;XAUUSD=0.01
-input ENUM_MARCO_ENTRY_TF InpEntryTF = ENTRY_TF_M1; // Entry TF: M1 / LB TF (M1 always requires pivot confirmation)
+input ENUM_MARCO_ENTRY_TF InpEntryTF = ENTRY_TF_M1; // Entry and management TF; explicit TF requires pivot confirmation
 input ENUM_MARCO_ENTRY_TIMING InpEntryTiming = ENTRY_PIVOT_CANDLE_EDGE; // Entry timing: next open / pivot candle edge
 input ENUM_MARCO_IND_ENTRY_FILTER InpM1IndEntryFilter = IND_ENTRY_PRICE; // Skip IND on setup + entry TF: Pivot / Entry price / Either / Off
-input ENUM_TIMEFRAMES InpTPTimeframe              = PERIOD_M1;           // Compatibility input: staged TP zones always use M1
+input ENUM_MARCO_OPPOSING_LB_ENTRY_FILTER InpOpposingLBEntryFilter = OPPOSING_LB_ENTRY_EITHER; // Skip opposing LB on setup + entry TF: Pivot / Entry price / Either / Off
+input ENUM_TIMEFRAMES InpTPTimeframe              = PERIOD_M1;           // Compatibility input: staged TP zones follow InpEntryTF
 input ENUM_TP_PRIORITY InpTPPriority1             = TP_PRIORITY_FALLBACK;     // TP Priority #1 Target (Opposing LB, IND, Fallback)
 input ENUM_SL_LOCATION InpSLlocation              = SL_LOCATION_CONFIRM_PIVOT; // SL Location {LB boundaries, Confirmation pivot}
 input bool            InpBlockLessRR              = false;                // Block trades where Priority 1 or 2 TP R:R < InpFallbackRR
 input bool            InpUseFallbackTP            = true;                // Compatibility input: staged exits always include fallback RR
-input double          InpFallbackRR               = 1.0;                 // Fallback R:R Multiple (e.g. 2.0 for 2R)
+input double          InpFallbackRR               = 4;                 // Fallback R:R Multiple (e.g. 2.0 for 2R)
 input int             InpScanSpeedPerSecond       = 15;                  // Number of simulations per tick
 input bool            InpSendWhatsAppAlert        = true;                // Send Final Report to WhatsApp (Agent)
 input bool            InpUseRecordedBrokerRejections = true;           // Exclude matching recorded broker-rejected attempts
 input string          InpBrokerRejectionFile = "marcotrades\\BrokerExecution\\imported_rejections.csv"; // Optional imported log records (MQL5/Files)
 input group "=== Take Profit Protection & Execution ==="
-input bool             InpAdjustTPForSpread        = false;          // Adjust TP for Broker Spread (Pre-Trade)
-input bool             InpEnableVicinityExit       = false;          // Enable 1-Pip TP Vicinity Rejection Exit
+input bool             InpAdjustTPForSpread        = true;          // Adjust TP for Broker Spread (Pre-Trade)
+input bool             InpEnableVicinityExit       = true;          // Enable TP Vicinity Rejection Exit
+input ENUM_MARCO_TP_VICINITY_MODE InpTPVicinityMode = TP_VICINITY_PRICE_PERCENTAGE; // TP vicinity mode
+input double InpTPVicinityPercent = 0.1; // PricePercentage: vicinity distance as % of entry price
 input double           InpTPVicinityPips           = 3.0;           // Vicinity Distance from TP (Pips)
-input ENUM_TIMEFRAMES  InpTPVicinityTF             = PERIOD_M1;     // Rejection Candle Timeframe
+const ENUM_TIMEFRAMES InpTPVicinityTF = PERIOD_CURRENT; // Compatibility argument; resolved from InpEntryTF per setup.
 
 input group "=== Strategy Settings==="
 input bool            InpRequireZZConfirmation    = true;                // Require ZigZag Pivot inside Zone + Buffer
@@ -61,13 +71,18 @@ input group "=== Liquidity Block Triggers ==="
 input bool            InpTrackSweepsAnywhere      = true;                // Track TF-BL-LB-SSL & TF-BR-LB-BSL
 input bool            InpTrackPostInducementCHoCH = true;                // Track TF-BL-LB-IND & TF-BR-LB-IND
 input bool            InpApplyEntryLBPolicyToPreventionExits = true;    // Apply entry-qualified LB rules to prevention and position exits
+input bool            InpApplySameRuleOnBothTypeOfLBs = false; // IND: true=2 extra structures, false=1; sweep LBs always 2
 
 input group "=== Inducement Rules ==="
+input ENUM_MARCO_IND_DISTANCE_MODE InpProximityMode = IND_DISTANCE_PIPS; // Touch proximity distance mode
+input double InpProximityPercent = 0.01; // Touch proximity: % of zone midpoint price
 input double          InpProximityPips            = 1.0;                 // Touch proximity buffer outside zone (Pips)
 input bool            InpStrictOriginPivots       = true;                // Enforce Strict Origin (Buyers=Pivot Low, Sellers=Pivot High)
 
 input group "=== Anti-Clustering & Zone Prolongation ==="
 input bool            InpMergeClusteredZones      = true;                // Prolong single master inducement & prevent stacking
+input ENUM_MARCO_IND_DISTANCE_MODE InpClusterToleranceMode = IND_DISTANCE_PIPS; // Cluster tolerance distance mode
+input double InpClusterTolerancePercent = 0.01; // Cluster tolerance: % of new candidate zone midpoint price
 input double          InpClusterTolerancePips     = 5.0;                // Cluster tolerance range (Pips)
 input bool            InpMergeExpandBounds        = false;               // Expand master boundaries to cover cluster
 
@@ -93,6 +108,9 @@ CBacktestReportManager  reportManager;
 int      total_instances;
 int      current_idx;
 bool     is_finished;
+CMarcoReplayQueue g_replayQueue;
+bool g_replayCollected=false;
+ulong g_progressAt=0;
 datetime g_effective_end = 0;
 bool     g_batch_initialized = false;
 bool     g_preserve_chart_change = false;
@@ -101,6 +119,8 @@ string   g_batch_chart_symbol = "";
 // Release a batch on removal, input changes, or a change of chart symbol.
 void ClearBacktestBatch()
   {
+   g_replayQueue.Reset(); g_replayCollected=false; g_marcoCalculations.Clear();
+
    g_batch_initialized = false;
    g_preserve_chart_change = false;
    CMarcoBacktestInstance::ResetGlobalTrades();
@@ -182,10 +202,22 @@ void ResolveBrokerSymbols(string &base_symbols[], string &actual_symbols[])
 //+------------------------------------------------------------------+
 int OnInit()
   {
+   if(!CMarcoIndDistances::Configure(InpProximityMode,InpProximityPercent,InpProximityPips,
+                                    InpClusterToleranceMode,InpClusterTolerancePercent,InpClusterTolerancePips))
+      return INIT_PARAMETERS_INCORRECT;
+   PrintFormat("[IND DISTANCE MODES] proximity mode=%d percent=%.8g pips=%.8g; cluster mode=%d percent=%.8g pips=%.8g; percentages use zone midpoints.",
+               (int)InpProximityMode,InpProximityPercent,InpProximityPips,
+               (int)InpClusterToleranceMode,InpClusterTolerancePercent,InpClusterTolerancePips);
+   CMarketStructure::ConfigureConfirmation(InpMSConfirmationMode);
+   CLiquidityBlockLogic::ConfigureRegistration(InpApplySameRuleOnBothTypeOfLBs);
    g_marcoDailyLog.Start();
    if(!CMarcoRiskCapital::Configure(InpRiskCapital)) return INIT_PARAMETERS_INCORRECT;
    if(!CMarcoSymbolUnits::Configure(InpPipSizeOverrides)) return INIT_PARAMETERS_INCORRECT;
+   CMarcoLBStack::Configure(InpWaitForOutermostLBTouch);
+   if(!CMarcoSLBuffer::Configure(InpSLBufferMode,InpSLBufferPercent)) return INIT_PARAMETERS_INCORRECT;
+   if(!CMarcoTPVicinity::Configure(InpTPVicinityMode,InpTPVicinityPercent,InpTPVicinityPips)) return INIT_PARAMETERS_INCORRECT;
    CMarcoIndEntryFilter::Configure(InpM1IndEntryFilter);
+   CMarcoOpposingLBEntryFilter::Configure(InpOpposingLBEntryFilter);
    CMarcoPivotEntry::Configure(InpEntryTiming);
    CMarcoLBTFPreference::Configure(InpPreferLowerTFLB);
    if(!MathIsValidNumber(InpFallbackRR) || InpFallbackRR<=0)
@@ -197,7 +229,7 @@ int OnInit()
         {
          // EA globals survive a chart timeframe change: retain results and batch position.
          if(!is_finished)
-            EventSetTimer(1);
+            EventSetMillisecondTimer(100);
          Print("[BACKTEST] Chart timeframe changed; existing batch retained.");
          return(INIT_SUCCEEDED);
         }
@@ -258,10 +290,10 @@ int OnInit()
          instances[inst_counter].Init(
             actual_symbols[s], target_timeframes[t], InpTPTimeframe, InpStartingCapital,
             InpMaxRiskPercent, InpSLBufferPips, InpDepth, InpDeviation,
-            InpStartWindow, InpEndWindow, InpRequireZZConfirmation, InpRiskyMode,
+            InpStartWindow, g_effective_end, InpRequireZZConfirmation, InpRiskyMode,
             InpUseFallbackTP, InpFallbackRR, InpPriceDiff, InpBlockLessRR, InpTPPriority1,
             InpAllowOverlappingTrades, InpSLlocation, InpAdjustTPForSpread, InpEnableVicinityExit, InpTPVicinityPips, InpEntryTF, InpTPVicinityTF,
-            InpApplyEntryLBPolicyToPreventionExits
+            InpApplyEntryLBPolicyToPreventionExits, InpApplySameRuleOnBothTypeOfLBs
          );
          inst_counter++;
         }
@@ -282,9 +314,11 @@ int OnInit()
                InpAllowOverlappingTrades ? "ALLOWED" : "BLOCKED",
                InpBlockLessRR ? "ENABLED" : "DISABLED");
 
+   g_replayQueue.Init(instances);
+   g_replayCollected=false;
    g_batch_chart_symbol = _Symbol;
    g_batch_initialized = true;
-   EventSetTimer(1);
+   EventSetMillisecondTimer(100);
    return(INIT_SUCCEEDED);
   }
 
@@ -324,20 +358,24 @@ void OnTimer()
    if(is_finished)
       return;
 
-   // Simulate one symbol's setup timeframes together, then publish their results.
-   if(current_idx<total_instances && !instances[current_idx].m_simComplete)
+   if(!g_replayCollected)
      {
-      int end=current_idx+1;
-      while(end<total_instances && instances[end].m_symbol==instances[current_idx].m_symbol) end++;
       SMarcoSimulationConfig c=ClusterSimulationConfig();
-      if(!CMarcoSimulationBatch::Pump(instances,current_idx,end,c,250)) return;
+      bool ready=g_replayQueue.Pump(instances,c);
+      if(ready || GetTickCount64()-g_progressAt>=250)
+        { Comment("Marco backtest | ",g_replayQueue.progress); g_progressAt=GetTickCount64(); }
+      if(!ready) return;
+      g_replayCollected=true;
+      string summary=g_replayQueue.Summary(instances);
+      Print("[BATCH COVERAGE] ",summary);
+      reportManager.SetExecutionNote((InpUseRecordedBrokerRejections ? "Recorded matching broker rejections excluded. " : "Independent simulation. ")+summary);
      }
    int processed = 0;
    while(processed < InpScanSpeedPerSecond && current_idx < total_instances)
      {
       CMarcoBacktestInstance* inst = instances[current_idx];
       if(!inst.m_simComplete) break;
-      PrintFormat("🛑 [%d/%d] Running Full Dual-TF Simulation for: %s on %s...",
+      PrintFormat("🛑 [%d/%d] Publishing completed scenario: %s on %s...",
                   current_idx + 1, total_instances, inst.m_symbol, EnumToString(inst.m_tradeTF));
 
       bool success = inst.RunSimulation(
@@ -412,6 +450,8 @@ void OnTimer()
         }
 
       Print("🎉 Multi-Timeframe Backtest batch fully complete!");
+      Comment("Marco backtest | ",g_replayQueue.Summary(instances));
+      g_marcoDailyLog.Pulse();
       EventKillTimer();
      }
   }

@@ -90,7 +90,14 @@ class CMarcoBrokerExecution{public:
  static bool Supported(uint code){return code==TRADE_RETCODE_INVALID_VOLUME||code==TRADE_RETCODE_LIMIT_VOLUME||code==TRADE_RETCODE_CLOSE_ONLY;}
 };
 '''
-source += '\n' + risk_policy + '\n' + policy + '\nclass Engine{public:bool HasOppositePosition(bool){return false;} string m_symbol="TEST";long long m_magic=42;double m_riskPercent=2;\n' + methods + '\n};\n'
+source += r'''
+struct MqlTick {double bid=100,ask=100;};
+bool recoveryQuoteMoved=false,recoveryApproved=true;int recoveryChecks=0;
+bool SymbolInfoTick(string,MqlTick&q){if(recoveryQuoteMoved)q.bid=q.ask=101;return true;}
+class RecoveryMock{public:bool Permit(string,int,string,int,const MqlTick&,double){++recoveryChecks;return recoveryApproved;}}g_marcoRecovery;
+class CMarcoQualifiedReversal {public:static bool Ready(string,long long,bool,const MqlTick&,bool &found){found=false;return true;}};
+'''
+source += '\n' + risk_policy + '\n' + policy + '\nclass Engine{public:bool HasOppositePosition(bool){return false;} string m_symbol="TEST";long long m_magic=42;double m_riskPercent=2;int m_tradeTF=3;double m_proxPips=1;double GetPipSize(string){return .1;}\n' + methods + '\n};\n'
 source += r'''
 template<class T>int ArraySize(const std::vector<T>&a){return a.size();}
 struct SimTrade{SMarcoTPPlan tpPlan{};bool isOpen=true;double lots=4,openPrice=100;int direction=1;};
@@ -238,6 +245,21 @@ int main(){Engine e;CTrade t;MqlTradeResult result;double lots,risk,margin,n,x,s
  for(double percent:{0.,-1.,101.,std::numeric_limits<double>::quiet_NaN()})
   eq(CMarcoRiskCapital::Budget(10000,percent),0);
  eq(CMarcoRiskCapital::Budget(10000,25),2500);
+ // Recovery uses the same broker preflight once, then rechecks its quote and
+ // commits the history decision before any send. Ordinary entry is unaffected.
+ for(bool buy:{false,true}){
+  bool attempted=false;
+  reset();recoveryQuoteMoved=false;recoveryApproved=true;recoveryChecks=0;
+  check(e.SendCheckedEntry(t,buy,100,buy?95:105,buy?110:90,"fresh",lots,result));int normalChecks=prechecks;
+  reset();check(e.SendRecoveryCheckedEntry(t,buy,100,buy?95:105,buy?110:90,"recover","LB",lots,result,attempted));check(attempted);
+  eq(prechecks,normalChecks);eq(recoveryChecks,1);eq(sends,1);
+  reset();recoveryChecks=0;precheckCode=TRADE_RETCODE_NO_MONEY;
+  check(!e.SendRecoveryCheckedEntry(t,buy,100,buy?95:105,buy?110:90,"recover","LB",lots,result,attempted));check(!attempted);eq(recoveryChecks,0);eq(sends,0);
+  reset();recoveryQuoteMoved=true;recoveryChecks=0;
+  check(!e.SendRecoveryCheckedEntry(t,buy,100,buy?95:105,buy?110:90,"recover","LB",lots,result,attempted));check(!attempted);check(prechecks>0);eq(recoveryChecks,0);eq(sends,0);
+  reset();recoveryQuoteMoved=false;recoveryApproved=false;recoveryChecks=0;
+  check(!e.SendRecoveryCheckedEntry(t,buy,100,buy?95:105,buy?110:90,"recover","LB",lots,result,attempted));check(!attempted);check(prechecks>0);eq(recoveryChecks,1);eq(sends,0);
+ }
  std::cout<<"PASS: "<<checks<<" live/backtest sizing checks (parity, buffered SL, remaining exposure, free margin, broker limits and risk validation)\n";
 }
 '''

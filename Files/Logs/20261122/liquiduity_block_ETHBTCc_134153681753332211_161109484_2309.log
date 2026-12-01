@@ -1,0 +1,20 @@
+2026.11.22 16:15:46 [ETHBTCc,PERIOD_M3] [LIFECYCLE] Started liquiduity_block
+2026.11.22 16:15:46 [ETHBTCc,PERIOD_M3] [PRE-INIT MESSAGES]
+
+2026.11.22 16:15:46 [ETHBTCc,PERIOD_M3] [ZONE UNITS] ETHBTCc pip=0.00000100 point=0.00000100 proximity=0.00000100 cluster=0.00000500
+2026.11.22 16:15:46 [ETHBTCc,PERIOD_M3] [HISTORY WARMUP] ETHBTCc PERIOD_M3: context from 2026.11.17 00:00; anchor/window from 2026.11.18 00:00. Previous context supplies swings/structure only; zones and drawings start at the window.
+2026.11.22 16:15:46 [ETHBTCc,PERIOD_M3] [IND STRUCTURE REJECT] 3m zone=Demand / Supply_BEAR_1794960000 origin=2026.11.18 00:00 known=2026.11.18 01:06 bounds=0.02808400..0.02811600 before=BULLISH after=BULLISH; not an inducement.
+2026.11.22 16:15:46 [ETHBTCc,PERIOD_M3] [IND STRUCTURE REJECT] 3m zone=Demand / Supply_BEAR_1794966300 origin=2026.11.18 01:45 known=2026.11.18 02:54 bounds=0.02803400..0.02805900 before=BULLISH after=BULLISH; not an inducement.
+2026.11.22 16:15:46 [ETHBTCc,PERIOD_M3] [IND STRUCTURE REJECT] 3m zone=Demand / Supply_BEAR_1794971520 origin=2026.11.18 03:12 known=2026.11.18 05:57 bounds=0.02803800..0.02805200 before=BULLISH after=BULLISH; not an inducement.
+2026.11.22 16:15:46 [ETHBTCc,PERIOD_M3] [IND STRUCTURE REJECT] 3m zone=Demand / Supply_BEAR_1794986100 origin=2026.11.18 07:15 known=2026.11.18 08:09 bounds=0.02803200..0.02806000 before=BULLISH after=BULLISH; not an inducement.
+2026.11.22 16:15:46 [ETHBTCc,PERIOD_M3] [IND STRUCTURE REJECT] 3m zone=Demand / Supply_BULL_1795002120 origin=2026.11.18 11:42 known=2026.11.18 12:12 bounds=0.02800700..0.02802100 before=BEARISH after=BEARISH; not an inducement.
+2026.11.22 16:15:46 [ETHBTCc,PERIOD_M3] [IND STRUCTURE REJECT] 3m zone=Demand / Supply_BULL_1794976920 origin=2026.11.18 04:42 known=2026.11.18 13:03 bounds=0.02795000..0.02796200 before=BEARISH after=BEARISH; not an inducement.
+2026.11.22 16:16:03 [ETHBTCc,PERIOD_M3] [HISTORY WARMUP] ETHBTCc PERIOD_M3: waiting for previous-day chart history for 2026.11.18 00:00. Load more chart bars if this persists.
+2026.11.22 16:16:04 [ETHBTCc,PERIOD_M3] [HISTORY WARMUP] ETHBTCc PERIOD_M3: context from 2026.11.17 00:00; anchor/window from 2026.11.18 00:00. Previous context supplies swings/structure only; zones and drawings start at the window.
+2026.11.22 16:16:04 [ETHBTCc,PERIOD_M3] [IND STRUCTURE REJECT] 3m zone=Demand / Supply_BEAR_1794960000 origin=2026.11.18 00:00 known=2026.11.18 01:06 bounds=0.02808400..0.02811600 before=BULLISH after=BULLISH; not an inducement.
+2026.11.22 16:16:04 [ETHBTCc,PERIOD_M3] [IND STRUCTURE REJECT] 3m zone=Demand / Supply_BEAR_1794966300 origin=2026.11.18 01:45 known=2026.11.18 02:54 bounds=0.02803400..0.02805900 before=BULLISH after=BULLISH; not an inducement.
+2026.11.22 16:16:04 [ETHBTCc,PERIOD_M3] [IND STRUCTURE REJECT] 3m zone=Demand / Supply_BEAR_1794971520 origin=2026.11.18 03:12 known=2026.11.18 05:57 bounds=0.02803800..0.02805200 before=BULLISH after=BULLISH; not an inducement.
+2026.11.22 16:16:04 [ETHBTCc,PERIOD_M3] [IND STRUCTURE REJECT] 3m zone=Demand / Supply_BEAR_1794986100 origin=2026.11.18 07:15 known=2026.11.18 08:09 bounds=0.02803200..0.02806000 before=BULLISH after=BULLISH; not an inducement.
+2026.11.22 16:16:04 [ETHBTCc,PERIOD_M3] [IND STRUCTURE REJECT] 3m zone=Demand / Supply_BULL_1795002120 origin=2026.11.18 11:42 known=2026.11.18 12:12 bounds=0.02800700..0.02802100 before=BEARISH after=BEARISH; not an inducement.
+2026.11.22 16:16:04 [ETHBTCc,PERIOD_M3] [IND STRUCTURE REJECT] 3m zone=Demand / Supply_BULL_1794976920 origin=2026.11.18 04:42 known=2026.11.18 13:03 bounds=0.02795000..0.02796200 before=BEARISH after=BEARISH; not an inducement.
+2026.11.22 16:17:59 [ETHBTCc,PERIOD_M3] [LIFECYCLE] Deinit reason=3

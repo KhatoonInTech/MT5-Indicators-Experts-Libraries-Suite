@@ -23,6 +23,7 @@ bool deny=false,failWrite=false;
 template<class T> string ToString(T v){return std::to_string(v);}
 string ToString(string v){return v;}
 string ToString(const char* v){return v;}
+int StringFind(string s,string p){auto n=s.find(p);return n==string::npos?-1:int(n);}
 int StringLen(string s){return (int)s.size();}
 string StringSubstr(string s,int start,int n){return s.substr(start,n);}
 void StringReplace(string &s,string a,string b){size_t p=0;while((p=s.find(a,p))!=string::npos){s.replace(p,a.size(),b);p+=b.size();}}
@@ -64,6 +65,26 @@ private:
    string programName, queued;
    bool started;
    ulong retryAfter;
+   string buffered;
+   ulong bufferedAt;
+   bool Routine(string message)
+     {
+      // Explicit allowlist. Unknown, execution, error and lifecycle records are immediate.
+      return StringFind(message,"[IND STRUCTURE REJECT]")==0 ||
+             StringFind(message,"[PIP UNITS]")==0 || StringFind(message,"[SIM CONFIG]")==0;
+     }
+   bool FlushBuffered()
+     {
+      if(buffered=="" || handle==INVALID_HANDLE) return true;
+      string pending=buffered; buffered=""; bufferedAt=0;
+      if(FileWriteString(handle,pending)==0)
+        {
+         Print("[DAILY LOG] Write failed: ",path,". Terminal logging continues.");
+         FileClose(handle); handle=INVALID_HANDLE; retryAfter=GetTickCount64()+60000;
+         return false;
+        }
+      FileFlush(handle); return true;
+     }
    string SafeName(string value)
      {
       string invalid="\\/:*?\"<>|";
@@ -72,10 +93,11 @@ private:
       return value;
      }
 public:
-   CMarcoDailyLog():handle(INVALID_HANDLE),started(false),retryAfter(0) {}
+   CMarcoDailyLog():handle(INVALID_HANDLE),started(false),retryAfter(0),bufferedAt(0) {}
    ~CMarcoDailyLog() { Close(); }
    void Close()
      {
+      FlushBuffered();
       if(handle!=INVALID_HANDLE) { FileFlush(handle); FileClose(handle); }
       handle=INVALID_HANDLE;
      }
@@ -87,7 +109,8 @@ public:
       if(!started || programName=="" || stem=="") return;
       string today=TimeToString(TimeLocal(),TIME_DATE);
       StringReplace(today,".","");
-      if(today==day && handle!=INVALID_HANDLE) return;
+      if(today==day && handle!=INVALID_HANDLE)
+        { if(buffered!="" && GetTickCount64()-bufferedAt>=1000) FlushBuffered(); return; }
       if(today==day && GetTickCount64()<retryAfter) return;
       Close(); day=today;
       FolderCreate("Logs");
@@ -115,6 +138,14 @@ public:
       Pulse();
       if(handle==INVALID_HANDLE) return;
       string line=TimeToString(TimeLocal(),TIME_DATE|TIME_SECONDS)+" ["+_Symbol+","+EnumToString((ENUM_TIMEFRAMES)_Period)+"] "+message+"\r\n";
+      if(Routine(message))
+        {
+         // Four bytes per UTF-16 code unit is a conservative UTF-8 size bound.
+         if((StringLen(buffered)+StringLen(line))*4>=65536 && !FlushBuffered()) return;
+         if(StringLen(line)*4<65536)
+           { if(buffered=="") bufferedAt=GetTickCount64(); buffered+=line; return; }
+        }
+      if(!FlushBuffered()) return; // Preserve order before every urgent record.
       if(FileWriteString(handle,line)==0)
         {
          Print("[DAILY LOG] Write failed: ",path,". Terminal logging continues.");

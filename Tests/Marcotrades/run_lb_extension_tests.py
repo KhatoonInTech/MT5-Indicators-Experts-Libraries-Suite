@@ -29,7 +29,8 @@ methods=engine[start:end].replace('m1LBContext.rejectionHistory','m1LBContext->r
 parts.append(r"""
 enum {ENTRY_TF_M1=1, ENTRY_TF_LB=0};
 template<class...T> void PrintFormat(T...){}
-class CMarcoSymbolUnits{public:static bool BufferedStop(string,double pivot,double buffer,bool buy,double &stop){stop=pivot+(buy?-buffer:buffer);return true;}};
+class CMarcoSLBuffer{public:static double lastEntry;static bool BufferedStop(string,double pivot,double buffer,bool buy,double entry,double &stop){lastEntry=entry;stop=pivot+(buy?-buffer:buffer);return true;}};
+double CMarcoSLBuffer::lastEntry=0;
 struct Pivot {datetime pivotTime,availableTime; bool isHigh;double price;};
 struct Context {CTradeRejectionHistory rejectionHistory;};
 class Engine {public:
@@ -66,6 +67,7 @@ int main(){
   e.m_pivotConfirmations.push_back({250,290,!buy,100.0+d*6});
   e.m_m1PivotConfirmations.push_back({260,290,!buy,100.0+d*4});
   check(e.ExtendFromNewLB(p,state,100,300));check(p.price[1]==100+d*50);
+  check(CMarcoSLBuffer::lastEntry==p.entry);
   check(CMarcoStagedTP::Stop(p)==100+d*(preferred==ENTRY_TF_M1?3:5));
   check(!e.ExtendFromNewLB(p,state,100,301));
   // Renaming bounds on an existing LB is not a new extension.

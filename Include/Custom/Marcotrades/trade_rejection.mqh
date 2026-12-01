@@ -1,4 +1,4 @@
-﻿// Shared rejection policy. Data collection, detection and order submission stay with callers.
+// Shared rejection policy. Data collection, detection and order submission stay with callers.
 #ifndef MARCO_TRADE_REJECTION_MQH
 #define MARCO_TRADE_REJECTION_MQH
 
@@ -58,11 +58,11 @@ public:
    static bool NeedsPivot(int count) { return count != 1; }
    static bool Expired(datetime now, datetime confirmation, int seconds)
      { return now > confirmation + seconds; }
-   static bool M1Expired(datetime lastClosedBar, datetime confirmation)
-     { return lastClosedBar > confirmation - PeriodSeconds(PERIOD_M1); }
+   static bool M1Expired(datetime lastClosedBar, datetime confirmation, ENUM_TIMEFRAMES tf=PERIOD_M1)
+     { return lastClosedBar > confirmation - PeriodSeconds(tf); }
    static bool M1Pivot(bool bull, bool high, datetime pivot, double price, datetime touch,
-                       datetime available, datetime now, double zLow, double zHigh)
-     { return high != bull && pivot >= touch - touch % 60 && price >= zLow && price <= zHigh && available > touch && available <= now; }
+                       datetime available, datetime now, double zLow, double zHigh, ENUM_TIMEFRAMES tf=PERIOD_M1)
+     { return high != bull && pivot >= touch - touch % PeriodSeconds(tf) && price >= zLow && price <= zHigh && available > touch && available <= now; }
    static bool OriginInside(datetime origin, double price, datetime created, datetime mitigation,
                             int seconds, double zLow, double zHigh, double buffer)
      {
@@ -73,6 +73,13 @@ public:
    // Callers restrict this to positions that are still open on the candidate symbol.
    static bool OppositeDirection(bool candidateBull, int openDirection)
      { return openDirection == (candidateBull ? -1 : 1); }
+   // Price loss of the remaining position, not net realised P/L or commissions.
+   static bool LosingPosition(int direction,double entry,double bid,double ask)
+     {
+      return MathIsValidNumber(entry) && MathIsValidNumber(bid) && MathIsValidNumber(ask) &&
+             entry>0 && bid>0 && ask>=bid && (direction==1 || direction==-1) &&
+             direction*((direction==1 ? bid : ask)-entry)<0;
+     }
    static bool Overlap(bool allowed, double tpDistance, double covered)
      { return !allowed || tpDistance <= 0.0 || covered < 0.5 * tpDistance; }
    static bool InvalidSL(bool bull, double entry, double sl)
@@ -118,18 +125,90 @@ struct SRejectionLB
    datetime created, mitigation, choch, available, until;
   };
 
+struct SRejectionIndMitigation
+  {
+   bool bull;
+   datetime time, available;
+  };
+
+struct SRejectionIndZone
+  {
+   string id;
+   bool bull;
+   double low,high;
+   datetime available,until,mitigated;
+  };
+
 class CTradeRejectionHistory
   {
 private:
    SRejectionEvent events[];
    SRejectionLB zones[];
+   SRejectionIndMitigation mitigations[];
+   SRejectionIndZone indZones[];
    STradeRejection AllowWithTrace(string reason, bool diagnostics)
      {
       if(diagnostics) Print("[CHOCH AUDIT] decision=ALLOW reason=", reason);
       return CTradeRejection::Decision(TRADE_ALLOW, REJECT_NONE);
      }
 public:
-   void Reset() { ArrayResize(events, 0); ArrayResize(zones, 0); }
+   void Reset() { ArrayResize(events, 0); ArrayResize(zones, 0); ArrayResize(mitigations,0); ArrayResize(indZones,0); }
+   void ObserveIndZone(string id,bool bull,double low,double high,datetime available,bool mitigated)
+     {
+      if(id=="" || available<=0 || low>high) return;
+      int n=ArraySize(indZones);
+      for(int i=n-1;i>=0;i--)
+         if(indZones[i].id==id)
+           {
+            if(mitigated)
+              {
+               for(int j=i;j>=0;j--) if(indZones[j].id==id && indZones[j].mitigated==0) indZones[j].mitigated=available;
+               return;
+              }
+            if(indZones[i].mitigated>0 || (indZones[i].low==low && indZones[i].high==high)) return;
+            indZones[i].until=available; break;
+           }
+      // A zone first discovered after mitigation cannot become a pending premise.
+      if(mitigated) return;
+      ArrayResize(indZones,n+1);
+      indZones[n].id=id; indZones[n].bull=bull; indZones[n].low=low; indZones[n].high=high;
+      indZones[n].available=available; indZones[n].until=0; indZones[n].mitigated=0;
+     }
+   void NearbyIndStatus(bool bull,double boundary,double distance,datetime touch,datetime now,
+                        int &matches,int &pending,datetime &lastMitigation)
+     {
+      for(int i=0;i<ArraySize(indZones);i++)
+        {
+         SRejectionIndZone z=indZones[i];
+         if(z.bull!=bull || z.available>touch || (z.until>0 && z.until<=touch) ||
+            (z.mitigated>0 && z.mitigated<=touch)) continue;
+         double gap=bull ? boundary-z.high : z.low-boundary;
+         if(gap<0 || gap>distance) continue;
+         matches++;
+         if(z.mitigated<=0 || z.mitigated>now) pending++;
+         else lastMitigation=MathMax(lastMitigation,z.mitigated);
+        }
+     }
+   // Called only for INDs recognised before the mitigating candle opened.
+   // Retain the first observation, even after the IND leaves the active registry.
+   void ObserveIndMitigation(bool bull,datetime time,datetime available)
+     {
+      if(time<=0 || available<=time) return;
+      for(int i=ArraySize(mitigations)-1;i>=0;i--)
+         if(mitigations[i].bull==bull && mitigations[i].time==time) return;
+      int n=ArraySize(mitigations); ArrayResize(mitigations,n+1);
+      mitigations[n].bull=bull; mitigations[n].time=time; mitigations[n].available=available;
+     }
+   bool MitigatedOppositeIndBetween(datetime from,datetime through,bool bull)
+     {
+      if(from<=0 || through<=from) return false;
+      for(int i=ArraySize(mitigations)-1;i>=0;i--)
+         if(mitigations[i].bull!=bull && mitigations[i].time>=from &&
+            mitigations[i].time<through && mitigations[i].available<=through) return true;
+      return false;
+     }
+   bool MitigatedOppositeInd(const SRejectionEvent &event,bool bull)
+     { return MitigatedOppositeIndBetween(event.originTime,event.available,bull); }
    void Observe(string name, datetime time, datetime available, datetime originTime, double originPrice, double linePrice = 0.0)
      {
       if(time == 0 || name == "") return;

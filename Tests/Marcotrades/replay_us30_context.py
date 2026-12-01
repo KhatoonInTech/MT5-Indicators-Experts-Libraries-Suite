@@ -15,9 +15,11 @@ names = ['ZigZag/ZigZag.mqh', 'ZigZag/market_structure.mqh',
          'ZigZag/order_blocks.mqh', 'ZigZag/flipzone.mqh',
          'ZigZag/breaker_blocks.mqh', 'Marcotrades/trade_rejection.mqh',
          'Marcotrades/Inducements.mqh', 'Marcotrades/liquidity_blocks.mqh',
-         'Marcotrades/m1_ind_entry.mqh', 'Marcotrades/staged_tp.mqh',
+         'Marcotrades/m1_ind_entry.mqh', 'Marcotrades/opposing_lb_entry.mqh', 'Marcotrades/staged_tp.mqh',
          'Marcotrades/structure_exit.mqh', 'Marcotrades/raw_exit_context.mqh', 'Marcotrades/opposing_sequence.mqh']
 sources = [(ROOT/'Include/Custom'/n).read_text(encoding='utf-8-sig') for n in names]
+index_source=(ROOT/'Include/Custom/Marcotrades/calculation_context.mqh').read_text()
+sources.insert(0,index_source[index_source.index('class CMarcoStringIndex'):index_source.rindex('#endif')])
 engine = 'marco_live_auto' if '--live-context' in sys.argv else 'marco_backtest'
 back = (ROOT/'Include/Custom/Marcotrades'/f'{engine}.mqh').read_text(encoding='utf-8-sig')
 sources.append(back[back.index('class CMarcoM1LBContext'):back.index('#endif', back.index('class CMarcoM1LBContext'))])
@@ -82,6 +84,7 @@ double MathAbs(double a){return std::abs(a);}double MathFloor(double a){return s
 double MathCeil(double a){return std::ceil(a);}bool MathIsValidNumber(double a){return std::isfinite(a);}
 template<class T>void ZeroMemory(T&v){v=T{};}
 double NormalizeDouble(double a,int d){double k=std::pow(10.,d);return std::round(a*k)/k;}
+int StringCompare(string a,string b){return a.compare(b);}
 int StringLen(string s){return int(s.size());}int StringFind(string s,string q){auto p=s.find(q);return p==string::npos?-1:int(p);}
 string StringSubstr(string s,int p,int n=2147483647){return s.substr(p,n);}
 string IntegerToString(long long x){return std::to_string(x);}string DoubleToString(double x,int d){std::ostringstream s;s<<std::fixed<<std::setprecision(d)<<x;return s.str();}

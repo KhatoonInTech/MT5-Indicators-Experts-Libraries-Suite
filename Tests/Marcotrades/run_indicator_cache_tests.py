@@ -27,6 +27,7 @@ def struct(source,name):
     return re.search(r'struct '+name+r'\s*\{.*?\n  };',source,re.S).group()
 
 def adapt(source):
+    source=re.sub(r'("[^"\n]*")\s*\+\s*(?=")',r'string(\1)+',source)
     source=source.replace('instance.','instance->')
     source=re.sub(r'\blong\b','long long',source)
     source=re.sub(r'\(string\)(\w+)',r'ToString(\1)',source)
@@ -42,16 +43,25 @@ for kind,name in re.findall(r'^input\s+(\w+)\s+(Inp\w+)\s*=',indicator,re.M):
     cppkind='string' if kind=='string' else 'double' if kind=='double' else 'bool' if kind=='bool' else 'int'
     value=defaults.get(name,'"Absolute"' if kind=='string' else 'true' if kind=='bool' else '1')
     inputs.append(f'{cppkind} {name}={value};')
+if 'gold_deVanci' not in indicator and 'const ENUM_TIMEFRAMES InpTPVicinityTF' in indicator:
+    inputs.append('const int InpTPVicinityTF=0;')
 
 adapters=r'''
+void Comment(string){}
 class DailyLogStub{public:void Start(){} void Pulse(){} void Write(string){}};
 DailyLogStub g_marcoDailyLog;
 string replayFingerprint="initial";
 class CMarcoRiskCapital{public:static bool Configure(int mode){return mode>=0&&mode<=3;}};
 class CMarcoIndEntryFilter{public:static void Configure(int){}};
+class CMarcoOpposingLBEntryFilter{public:static void Configure(int){}};
 class CMarcoPivotEntry{public:static void Configure(int){}};
+class CMarketStructure{public:static void ConfigureConfirmation(int){}};
+class CLiquidityBlockLogic{public:static void ConfigureRegistration(bool){}};
 class CMarcoLBTFPreference{public:static void Configure(bool){}};
+class CMarcoLBStack{public:static void Configure(bool){}};
 class CMarcoSymbolUnits{public:static bool Configure(string value){return value!="invalid";}};
+class CMarcoSLBuffer{public:static bool Configure(int mode,double value){return (mode==0||mode==1)&&(mode==0||(std::isfinite(value)&&value>=0&&value<100));}};
+class CMarcoTPVicinity{public:static bool Configure(int mode,double percent,double pips){return (mode==0&&std::isfinite(pips)&&pips>=0)||(mode==1&&std::isfinite(percent)&&percent>=0&&percent<100);}};
 class CMarcoBrokerExecution{public:
  static bool Configure(bool,string){return true;}
  static string Fingerprint(){return replayFingerprint;}
@@ -82,7 +92,7 @@ template<class T> uint FileReadStruct(int f,T&v){if(handles.at(f).offset+sizeof(
 bool FileDelete(const string&p){return files.erase(p)>0;}
 string TimeToString(datetime t,int){return std::to_string(t);}
 int timers=0;
-bool EventSetTimer(int){timers++;return true;}
+bool EventSetMillisecondTimer(int){timers++;return true;}
 void EventKillTimer(){timers=0;}
 void ClearClusterInstances(){}
 void ChartRedraw(){}
@@ -109,6 +119,14 @@ cache=indicator[indicator.index('struct SDrawnBacktestTrade'):indicator.index('/
 drawing='void DrawTrade(const SDrawnBacktestTrade&t,int){drawn.push_back(t.tf);}\n'
 drawing+='\n'.join(function(n) for n in ['MatchesDisplay','DrawAll','CollectTrades','AdvanceScenario','OnInit','OnDeinit'])
 
+# Actual opt-in distance policy; mock enum inputs are integers in this adapter.
+if 'CMarcoIndDistances::Configure(' in indicator:
+    distance_policy=(root/'Include/Custom/Marcotrades/ind_distances.mqh').read_text()
+    adapters += distance_policy
+    for mode in ('InpProximityMode','InpClusterToleranceMode'):
+        for section in ('cache','drawing'):
+            value=globals()[section]
+            globals()[section]=value.replace(mode+',', '(ENUM_MARCO_IND_DISTANCE_MODE)'+mode+',')
 cases=r'''
 int checks=0;
 void check(bool ok){checks++;if(!ok){std::cerr<<"FAIL #"<<checks<<"\n";std::abort();}}
@@ -131,7 +149,7 @@ int main(){
  const int scenarios=ArraySize(g_setupTFs);
  _Period=g_setupTFs[0];
  InpAllSetupTFs=false;InpSetupTF=PERIOD_CURRENT;
- check(OnInit()==INIT_SUCCEEDED);check(timers==1);check(g_windowEnd==1000);check(g_simulationVicinityTF==g_setupTFs[0]);
+ check(OnInit()==INIT_SUCCEEDED);check(timers==1);check(g_windowEnd==1000);check(g_simulationVicinityTF==0);
  string originalKey=g_cacheKey, originalPath=g_cachePath;
  addScenario(g_setupTFs[0],200);addScenario(g_setupTFs[1],300);
  check(g_trades.size()==2);check(g_nextTF==2);check(CMarcoBacktestInstance::s_global_trades.size()==2);
@@ -139,7 +157,7 @@ int main(){
  OnDeinit(REASON_CHARTCHANGE);g_trades.clear();g_nextTF=0;g_windowEnd=0;g_rewards=0;
  _Period=g_setupTFs[1];clockNow=1100;
  check(OnInit()==INIT_SUCCEEDED);check(g_nextTF==0);check(g_trades.empty());check(timers==1);
- check(g_simulationVicinityTF==g_setupTFs[0]);check(g_cacheKey==originalKey);check(g_windowEnd==1000);
+ check(g_simulationVicinityTF==0);check(g_cacheKey==originalKey);check(g_windowEnd==1000);
  check(CMarcoBacktestInstance::s_global_trades.empty());check(drawn.empty());
  // Finish the remaining configured TFs exactly once. All records survive a display cap of two.
  for(int i=0;i<scenarios;i++) addScenario(g_setupTFs[i],200+i*100);
@@ -170,19 +188,69 @@ int main(){
  // Results using the old US500 pip definition must not be restored.
  int32_t oldVersion=8;std::memcpy(files[originalPath].data()+sizeof(int32_t),&oldVersion,sizeof(oldVersion));
  check(!LoadSimulationCache());files[originalPath]=goodFile;
+ // The previous two-TF exit plan layout must also be rejected.
+ oldVersion=46;std::memcpy(files[originalPath].data()+sizeof(int32_t),&oldVersion,sizeof(oldVersion));
+ check(!LoadSimulationCache());files[originalPath]=goodFile;
  check(LoadSimulationCache());check(g_trades.size()==scenarios);
  // A newly recorded broker decision invalidates old results, but unchanged
  // decisions retain the existing timeframe-switch caching behavior above.
+ bool originalSameRule=InpApplySameRuleOnBothTypeOfLBs;
+ InpApplySameRuleOnBothTypeOfLBs=!originalSameRule;check(SimulationCacheKey()!=goodKey);
+ g_cacheKey=SimulationCacheKey();check(!LoadSimulationCache());g_cacheKey=goodKey;
+ InpApplySameRuleOnBothTypeOfLBs=originalSameRule;
+ check(SimulationCacheKey()==goodKey);
  replayFingerprint="new rejection";check(SimulationCacheKey()!=goodKey);replayFingerprint="initial";
  int originalTF=g_setupTFs[0];g_setupTFs[0]=PERIOD_M1;check(SimulationCacheKey()!=goodKey);g_setupTFs[0]=originalTF;
  int originalCapital=InpRiskCapital;InpRiskCapital=(originalCapital+1)%4;check(SimulationCacheKey()!=goodKey);InpRiskCapital=originalCapital;
  int originalIndMode=InpM1IndEntryFilter;InpM1IndEntryFilter=0;check(SimulationCacheKey()!=goodKey);InpM1IndEntryFilter=originalIndMode;
+ int originalLBMode=InpOpposingLBEntryFilter;InpOpposingLBEntryFilter=0;check(SimulationCacheKey()!=goodKey);InpOpposingLBEntryFilter=originalLBMode;
  int originalTiming=InpEntryTiming;InpEntryTiming=1-originalTiming;check(SimulationCacheKey()!=goodKey);InpEntryTiming=originalTiming;
  bool originalPreference=InpPreferLowerTFLB;InpPreferLowerTFLB=!originalPreference;check(SimulationCacheKey()!=goodKey);
  OnDeinit(REASON_PARAMETERS);check(OnInit()==INIT_SUCCEEDED);check(!g_finished);check(g_trades.empty());
  OnDeinit(REASON_PARAMETERS);InpPreferLowerTFLB=originalPreference;check(OnInit()==INIT_SUCCEEDED);check(g_finished);
  InpPipSizeOverrides="US500=1";check(SimulationCacheKey()!=goodKey);InpPipSizeOverrides="";
  InpPipSizeOverrides="invalid";check(OnInit()==INIT_PARAMETERS_INCORRECT);InpPipSizeOverrides="";
+
+ // Neither SL mode nor percentage can reuse a completed simulation with different stops.
+ int originalSLMode=InpSLBufferMode;double originalSLPercent=InpSLBufferPercent;
+ OnDeinit(REASON_PARAMETERS);InpSLBufferMode=1-originalSLMode;
+ check(OnInit()==INIT_SUCCEEDED);check(g_cacheKey!=goodKey);check(g_trades.empty());check(!g_finished);
+ OnDeinit(REASON_PARAMETERS);InpSLBufferMode=originalSLMode;
+ check(OnInit()==INIT_SUCCEEDED);check(g_finished);check(g_cacheKey==goodKey);
+ OnDeinit(REASON_PARAMETERS);InpSLBufferPercent=originalSLPercent+.01;
+ check(OnInit()==INIT_SUCCEEDED);check(g_cacheKey!=goodKey);check(g_trades.empty());check(!g_finished);
+ OnDeinit(REASON_PARAMETERS);InpSLBufferPercent=originalSLPercent;
+ check(OnInit()==INIT_SUCCEEDED);check(g_finished);check(g_cacheKey==goodKey);
+ InpSLBufferMode=1;InpSLBufferPercent=-1;check(OnInit()==INIT_PARAMETERS_INCORRECT);
+ InpSLBufferMode=originalSLMode;InpSLBufferPercent=originalSLPercent;
+ check(OnInit()==INIT_SUCCEEDED);check(g_finished);
+
+ // TP mode/percentage must not restore stale vicinity exits from a previous simulation.
+ int originalTPMode=InpTPVicinityMode;double originalTPPercent=InpTPVicinityPercent;
+ OnDeinit(REASON_PARAMETERS);InpTPVicinityMode=1-originalTPMode;
+ check(OnInit()==INIT_SUCCEEDED);check(g_cacheKey!=goodKey);check(g_trades.empty());check(!g_finished);
+ OnDeinit(REASON_PARAMETERS);InpTPVicinityMode=originalTPMode;
+ check(OnInit()==INIT_SUCCEEDED);check(g_finished);check(g_cacheKey==goodKey);
+ OnDeinit(REASON_PARAMETERS);InpTPVicinityPercent=originalTPPercent+.01;
+ check(OnInit()==INIT_SUCCEEDED);check(g_cacheKey!=goodKey);check(g_trades.empty());check(!g_finished);
+ OnDeinit(REASON_PARAMETERS);InpTPVicinityPercent=originalTPPercent;
+ check(OnInit()==INIT_SUCCEEDED);check(g_finished);check(g_cacheKey==goodKey);
+ InpTPVicinityMode=1;InpTPVicinityPercent=-1;check(OnInit()==INIT_PARAMETERS_INCORRECT);
+ InpTPVicinityMode=originalTPMode;InpTPVicinityPercent=originalTPPercent;
+ check(OnInit()==INIT_SUCCEEDED);check(g_finished);
+ // Independent IND mode/percentage changes must invalidate completed history.
+ for(int* setting:{&InpProximityMode,&InpClusterToleranceMode}){
+  int old=*setting;OnDeinit(REASON_PARAMETERS);*setting=1-old;
+  check(OnInit()==INIT_SUCCEEDED);check(g_cacheKey!=goodKey && !g_finished);
+  OnDeinit(REASON_PARAMETERS);*setting=old;
+  check(OnInit()==INIT_SUCCEEDED);check(g_cacheKey==goodKey && g_finished);
+ }
+ for(double* setting:{&InpProximityPercent,&InpClusterTolerancePercent}){
+  double old=*setting;OnDeinit(REASON_PARAMETERS);*setting=old+.01;
+  check(OnInit()==INIT_SUCCEEDED);check(g_cacheKey!=goodKey && !g_finished);
+  OnDeinit(REASON_PARAMETERS);*setting=old;
+  check(OnInit()==INIT_SUCCEEDED);check(g_cacheKey==goodKey && g_finished);
+ }
  // Explicit removal clears the active cache and allows a fresh run on reattachment.
  OnDeinit(REASON_REMOVE);check(!files.count(originalPath));check(OnInit()==INIT_SUCCEEDED);check(g_nextTF==0&&timers==1);
  // EndWindow=0 keeps the original snapshot, rather than moving forward at each TF switch.

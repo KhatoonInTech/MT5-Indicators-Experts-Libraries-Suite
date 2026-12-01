@@ -1,9 +1,11 @@
-﻿// Shared partial-exit policy with durable target extensions. Kind: 0=LB, 1=IND, 2=RR, 3=RR+1.
+// Shared partial-exit policy with durable target extensions. Kind: 0=LB, 1=IND, 2=RR, 3=RR+1.
 #ifndef MARCO_STAGED_TP_MQH
 #define MARCO_STAGED_TP_MQH
+#define MARCO_TP_CAPACITY 256
+#define MARCO_OPPOSING_TF_SLOTS 21 // Setup, M1, and 19 native intermediate TFs.
 struct SMarcoOpposingSequence
   {
-   datetime seen[2];
+   datetime seen[MARCO_OPPOSING_TF_SLOTS];
    int step, tf;
    datetime firstEvent;
    bool firstProfit, pending;
@@ -11,14 +13,20 @@ struct SMarcoOpposingSequence
    double closed[2], price[2];
    datetime time[2];
   };
+struct SMarcoProfitGiveback
+  {
+   bool profitBooked, armed, done, pending;
+   double peakR, lastQuote, closed, price;
+   datetime quoteTime, confirmed, time;
+  };
 struct SMarcoTPPlan
   {
    int count, direction;
    double entry, initialSL, remaining, realizedR;
    bool breakeven;
-   int kind[3];
-   double price[3], fraction[3], closed[3], exitPrice[3];
-   datetime exitTime[3], vicinityTime[3];
+   int kind[MARCO_TP_CAPACITY];
+   double price[MARCO_TP_CAPACITY], fraction[MARCO_TP_CAPACITY], closed[MARCO_TP_CAPACITY], exitPrice[MARCO_TP_CAPACITY];
+   datetime exitTime[MARCO_TP_CAPACITY], vicinityTime[MARCO_TP_CAPACITY];
    // Index 0 = one-time half exit; index 1 = emergency full exit.
    double structureClosed[2], structurePrice[2];
    datetime structureTime[2];
@@ -26,8 +34,10 @@ struct SMarcoTPPlan
    int extensionCount;
    datetime extensionTime;
    SMarcoOpposingSequence sequence;
-   datetime reversalEntryEvent; // Exact M1 CHoCH used after an opposing-LB wait.
+   datetime reversalEntryEvent; // Exact first CHoCH used after an opposing-LB wait.
+   int reversalEntryTF;        // M1 normally; setup TF for the strong-momentum sequence.
    bool reversalEntryDone;      // Its immediate continuation has been resolved.
+   SMarcoProfitGiveback giveback;
   };
 
 // Kept outside the fixed-size plan so indicator cache records remain serializable.
@@ -40,10 +50,42 @@ class CMarcoStagedTP
   {
 public:
    static string Name(int kind)
-     { return kind == 0 ? "LB" : (kind == 1 ? "IND" : (kind == 2 ? "RR" : "RR+1")); }
+     {
+      if(kind>=4) return IntegerToString(kind-3)+"R";
+      return kind == 0 ? "LB" : (kind == 1 ? "IND" : (kind == 2 ? "RR" : "RR+1"));
+     }
 
    static bool ValidTarget(int direction, double entry, double price)
      { return MathIsValidNumber(price) && price > 0.0 && direction * (price-entry) > 0.0; }
+
+   // Zone selection must use the same executable target geometry as Build.
+   // A raw zone at 1R can be below 1R after spread adjustment / tick rounding.
+   static double AdjustTarget(bool buy,double price,double spreadAdjustment,double tickSize,int digits)
+     {
+      double adjusted=price-(buy ? 1 : -1)*spreadAdjustment;
+      double units=adjusted/tickSize;
+      return NormalizeDouble((buy ? MathFloor(units+1e-8) : MathCeil(units-1e-8))*tickSize,digits);
+     }
+
+   static bool ZoneTargetAtLeastOneR(bool buy,double entry,double risk,double price,
+                                    double spreadAdjustment,double tickSize,int digits)
+     {
+      if(!MathIsValidNumber(entry) || !MathIsValidNumber(risk) || risk<=0 ||
+         !MathIsValidNumber(tickSize) || tickSize<=0 || !MathIsValidNumber(spreadAdjustment) ||
+         spreadAdjustment<0 || !ValidTarget(buy ? 1 : -1,entry,price)) return false;
+      double target=AdjustTarget(buy,price,spreadAdjustment,tickSize,digits);
+      return ValidTarget(buy ? 1 : -1,entry,target) &&
+             (buy ? target-entry : entry-target)+MathMax(1.0,risk)*1e-10>=risk;
+     }
+
+   static bool ZoneTargetsBelowOneR(const SMarcoTPPlan &plan)
+     {
+      double risk=MathAbs(plan.entry-plan.initialSL);
+      for(int i=0;i<plan.count;i++)
+         if(plan.kind[i]<2 && plan.direction*(plan.price[i]-plan.entry)+MathMax(1.0,risk)*1e-10<risk)
+            return true;
+      return false;
+     }
 
    static void Add(SMarcoTPPlan &plan, int kind, double price, double fraction)
      {
@@ -83,15 +125,30 @@ public:
         }
       else
         {
+         if(rr!=1.0)
+           {
+            // Fixed-size arrays preserve binary indicator-cache serialization.
+            if(rr>MARCO_TP_CAPACITY) return false;
+            int stages=(int)MathCeil(rr);
+            double share=1.0/stages;
+            for(int i=0;i<stages;i++)
+              {
+               bool last=(i==stages-1);
+               double multiple=last ? rr : i+1.0;
+               Add(plan,last ? 2 : i+4,entry+plan.direction*multiple*risk,
+                   last ? 1.0-share*(stages-1) : share);
+              }
+           }
+         else
+           {
          Add(plan, 2, fallback, 0.75);
          Add(plan, 3, entry + plan.direction * (rr+1.0) * risk, 0.25);
+           }
         }
       for(int i=0; i<plan.count; i++)
         {
-         double adjusted = plan.price[i] - plan.direction * spreadAdjustment;
          // Round towards entry, preserving the existing spread-adjustment option.
-         double units = adjusted / tickSize;
-         plan.price[i] = NormalizeDouble((buy ? MathFloor(units+1e-8) : MathCeil(units-1e-8))*tickSize, digits);
+         plan.price[i] = AdjustTarget(buy,plan.price[i],spreadAdjustment,tickSize,digits);
          // Do not silently turn an invalid adjusted TP into a different target.
          if(!ValidTarget(plan.direction, entry, plan.price[i])) return false;
         }
@@ -157,6 +214,8 @@ public:
 
    static int Primary(const SMarcoTPPlan &plan)
      {
+      // Equal ladder portions retain the final fallback TP for overlap progress.
+      if(plan.count>1 && plan.kind[0]>=4) return plan.count-1;
       int p=0;
       for(int i=1; i<plan.count; i++) if(plan.fraction[i]>plan.fraction[p]) p=i;
       return p;
@@ -170,10 +229,26 @@ public:
       for(int i=0;i<plan.count;i++)
          if(plan.kind[i]>=2)
            {
-            double multiple=rr+(plan.kind[i]==3 ? 1.0 : 0.0);
+            double multiple=plan.kind[i]>=4 ? plan.kind[i]-3.0 : rr+(plan.kind[i]==3 ? 1.0 : 0.0);
             double units=(fill+plan.direction*(multiple*risk-adjustment))/tickSize;
             plan.price[i]=NormalizeDouble((plan.direction==1 ? MathFloor(units+1e-8) : MathCeil(units-1e-8))*tickSize,digits);
            }
+     }
+
+   // Fit entry-time ladder allocations to executable original-volume shares.
+   // Rounding residue stays at the final TP; never submit a sub-minimum close.
+   static void FitLadderVolumes(SMarcoTPPlan &plan,double lots,double step,double minimum)
+     {
+      if(plan.count<2 || plan.kind[0]<4 || lots<=0 || step<=0 || minimum<=0) return;
+      double allocated=0;
+      for(int i=0;i<plan.count-1;i++)
+        {
+         double part=NormalizeDouble(MathFloor(lots*plan.fraction[i]/step+1e-8)*step,8);
+         if(part+1e-9<minimum || lots-allocated-part+1e-9<minimum) part=0;
+         plan.fraction[i]=part/lots;
+         allocated+=part;
+        }
+      plan.fraction[plan.count-1]=(lots-allocated)/lots;
      }
 
    static double Lots(double maximum, double step, double minimum)
@@ -191,6 +266,9 @@ public:
       if(stage>=0) fraction=MathMin(fraction, plan.fraction[stage]-plan.closed[stage]);
       if(fraction<=1e-9) return 0;
       double reward=fraction*plan.direction*(price-plan.entry)/MathAbs(plan.entry-plan.initialSL);
+      // A losing/BE partial does not disable profit protection, even if the
+      // trade's cumulative realized P/L is negative after a later winning fill.
+      if(reward>0) { plan.giveback.profitBooked=true; plan.giveback.pending=false; }
       plan.realizedR+=reward;
       plan.remaining=MathMax(0.0,plan.remaining-fraction);
       if(stage>=0)
@@ -203,7 +281,7 @@ public:
          // their own stop rules; preserve their existing later-TP behaviour.
          bool otherScenario=!normalTarget || plan.extensionCount>0 ||
                             plan.structureClosed[0]>0 || plan.structureClosed[1]>0 ||
-                            plan.sequence.closed[0]>0 || plan.sequence.closed[1]>0;
+                            plan.sequence.closed[0]>0 || plan.sequence.closed[1]>0 || plan.giveback.closed>0;
          // Until another scenario intervenes, fractions are the frozen entry
          // allocations: 50/25/25 or 75/25. The exception is two fully closed
          // quarter targets: together they protect the remaining half at BE.
@@ -227,8 +305,93 @@ public:
       return lots+1e-9>=minimum && remainingLots-lots+1e-9>=minimum ? lots : 0.0;
      }
 
+   // Only used immediately after entry, before any exit/management mutation.
+   static bool RefreshEntryZoneTargets(SMarcoTPPlan &plan,double lb,double ind,double rr,int priority,
+                                       double adjustment,double tickSize,int digits)
+     {
+      if(plan.remaining!=1.0 || plan.realizedR!=0.0) return false;
+      SMarcoTPPlan replacement;
+      if(!Build(replacement,plan.direction==1,plan.entry,plan.initialSL,lb,ind,rr,priority,
+                adjustment,tickSize,digits)) return false;
+      replacement.reversalEntryEvent=plan.reversalEntryEvent;
+      replacement.reversalEntryTF=plan.reversalEntryTF;
+      replacement.reversalEntryDone=plan.reversalEntryDone;
+      plan=replacement;
+      return true;
+     }
+
    static double HalfLots(double remainingLots, double step, double minimum)
      { return PartialLots(remainingLots,0.5,step,minimum); }
+
+   static double FloatingR(const SMarcoTPPlan &plan, double quote)
+     { return plan.direction*(quote-plan.entry)/MathAbs(plan.entry-plan.initialSL); }
+
+   static bool GivebackEligible(const SMarcoTPPlan &plan)
+     { return plan.remaining>1e-9 && !plan.giveback.profitBooked && !plan.giveback.done; }
+
+   static void GivebackObserve(SMarcoTPPlan &plan, double quote, double fallbackRR)
+     {
+      if(!GivebackEligible(plan) || quote<=0 || fallbackRR<=0 ||
+         !MathIsValidNumber(quote) || MathAbs(plan.entry-plan.initialSL)<=0) return;
+      double r=FloatingR(plan,quote);
+      plan.giveback.peakR=MathMax(plan.giveback.peakR,r);
+      if(r>fallbackRR*0.5+1e-10) plan.giveback.armed=true;
+     }
+
+   static bool GivebackProfitable(const SMarcoTPPlan &plan, double quote)
+     {
+      return MathIsValidNumber(quote) && quote>0 && MathIsValidNumber(plan.entry) && plan.entry>0 &&
+             (plan.direction==1 || plan.direction==-1) && plan.direction*(quote-plan.entry)>0;
+     }
+
+   static bool GivebackReady(SMarcoTPPlan &plan, double quote, datetime now)
+     {
+      if(!GivebackEligible(plan) || !plan.giveback.pending || now<plan.giveback.confirmed) return false;
+      if(!GivebackProfitable(plan,quote))
+        {
+         // Retain eligibility/peak, but require a fresh profitable entry-TF confirmation.
+         plan.giveback.pending=false;
+         return false;
+        }
+      return true;
+     }
+
+   static void GivebackConfirm(SMarcoTPPlan &plan, double closingQuote, datetime closedAt)
+     {
+      if(!GivebackEligible(plan) || !plan.giveback.armed || plan.giveback.pending ||
+         !GivebackProfitable(plan,closingQuote)) return;
+      if(plan.giveback.peakR-FloatingR(plan,closingQuote)>=1.0-1e-10)
+        { plan.giveback.pending=true; plan.giveback.confirmed=closedAt; }
+     }
+
+   // The first quote of a new entry candle confirms the PREVIOUS entry candle's last
+   // executable quote. A new-candle peak must never leak into that decision.
+   static void GivebackTick(SMarcoTPPlan &plan, datetime now, double quote, double fallbackRR, int candleSeconds=60)
+     {
+      if(!GivebackEligible(plan) || candleSeconds<=0 || now<=0 || now<plan.giveback.quoteTime) return;
+      if(plan.giveback.quoteTime>0 && now/candleSeconds>plan.giveback.quoteTime/candleSeconds)
+         GivebackConfirm(plan,plan.giveback.lastQuote,(plan.giveback.quoteTime/candleSeconds+1)*candleSeconds);
+      GivebackObserve(plan,quote,fallbackRR);
+      plan.giveback.lastQuote=quote; plan.giveback.quoteTime=now;
+     }
+
+   static void GivebackFill(SMarcoTPPlan &plan, double lots, double price, datetime time,
+                            double originalLots, double step, double minimum)
+     {
+      if(lots<=0 || originalLots<=0) return;
+      double fraction=MathMin(lots/originalLots,plan.remaining);
+      if(fraction<=1e-9) return;
+      // Reuse allocation redistribution without consuming CHoCH/sequence exits
+      // or requesting a new breakeven stop.
+      double oldClosed[2],oldPrice[2]; datetime oldTime[2];
+      for(int i=0;i<2;i++) { oldClosed[i]=plan.structureClosed[i]; oldPrice[i]=plan.structurePrice[i]; oldTime[i]=plan.structureTime[i]; }
+      StructureExit(plan,false,fraction,price,time,originalLots,step,minimum,false);
+      for(int i=0;i<2;i++) { plan.structureClosed[i]=oldClosed[i]; plan.structurePrice[i]=oldPrice[i]; plan.structureTime[i]=oldTime[i]; }
+      double prior=plan.giveback.closed;
+      plan.giveback.price=(plan.giveback.price*prior+price*fraction)/(prior+fraction);
+      plan.giveback.closed+=fraction; plan.giveback.time=time;
+      plan.giveback.done=true; plan.giveback.pending=false;
+     }
 
    static void StructureExit(SMarcoTPPlan &plan, bool full, double fraction, double price,
                              datetime time, double originalLots, double step, double minimum,

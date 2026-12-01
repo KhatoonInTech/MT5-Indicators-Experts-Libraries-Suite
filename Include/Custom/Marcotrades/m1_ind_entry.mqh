@@ -96,24 +96,27 @@ public:
       events[n].name=name; events[n].bull=StringFind(name,"BL-")>=0;
       events[n].time=time; events[n].available=available; events[n].until=0;
      }
-   bool Inside(bool bull, double price, datetime at, double &low, double &high, string &id)
+   bool Inside(bool bull, double price, datetime at, double &low, double &high, string &id, double spread=0.0)
      {
+      // Expand only filter geometry; source zones and drawings remain unchanged.
+      double padding=MathMax(0.0,spread);
       bool found=false; low=0; high=0; id="";
       for(int i=0;i<ArraySize(zones);i++)
         {
          if(zones[i].bull!=bull || zones[i].available>at ||
             (zones[i].until>0 && at>=zones[i].until) ||
-            price<zones[i].low || price>zones[i].high) continue;
-         if(!found) { low=zones[i].low; high=zones[i].high; id=zones[i].id; }
-         else { low=MathMin(low,zones[i].low); high=MathMax(high,zones[i].high); }
+            price<zones[i].low-padding || price>zones[i].high+padding) continue;
+         if(!found) { low=zones[i].low-padding; high=zones[i].high+padding; id=zones[i].id; }
+         else { low=MathMin(low,zones[i].low-padding); high=MathMax(high,zones[i].high+padding); }
          found=true;
         }
       return found;
      }
    void Audit(string symbol, ENUM_TIMEFRAMES tf, bool bull, datetime now, double price,
-              ENUM_TIMEFRAMES sourceTF=PERIOD_M1)
+              ENUM_TIMEFRAMES sourceTF=PERIOD_M1, double spread=0.0)
      {
       if(!CheckPrice()) return;
+      double padding=MathMax(0.0,spread);
       int active=0, nearest=-1, ended=-1;
       double distance=0.0;
       for(int i=0;i<ArraySize(zones);i++)
@@ -121,22 +124,22 @@ public:
          if(zones[i].bull!=bull || zones[i].available>now) continue;
          if(zones[i].until>0 && now>=zones[i].until)
            {
-            if(price>=zones[i].low && price<=zones[i].high &&
+            if(price>=zones[i].low-padding && price<=zones[i].high+padding &&
                (ended<0 || zones[i].until>zones[ended].until)) ended=i;
             continue;
            }
          active++;
-         double gap=MathMax(zones[i].low-price,MathMax(price-zones[i].high,0.0));
+         double gap=MathMax(zones[i].low-padding-price,MathMax(price-zones[i].high-padding,0.0));
          if(nearest<0 || gap<distance) { nearest=i; distance=gap; }
         }
-      Print(StringFormat("[IND CHECK] %s setup=%s source=%s at=%s %s entry=%.8f known_through=%s active=%d nearest=%s bounds=[%.8f,%.8f] inside=%s",
+      Print(StringFormat("[IND CHECK] %s setup=%s source=%s at=%s %s entry=%.8f known_through=%s active=%d nearest=%s filter_bounds=[%.8f,%.8f] padding=%.8f inside=%s",
                   symbol,EnumToString(tf),EnumToString(sourceTF),TimeToString(now,TIME_DATE|TIME_SECONDS),bull ? "BUY" : "SELL",price,
                   TimeToString(knownThrough,TIME_DATE|TIME_SECONDS),active,nearest<0 ? "none" : zones[nearest].id,
-                  nearest<0 ? 0.0 : zones[nearest].low,nearest<0 ? 0.0 : zones[nearest].high,
+                  nearest<0 ? 0.0 : zones[nearest].low-padding,nearest<0 ? 0.0 : zones[nearest].high+padding,padding,
                   nearest>=0 && distance==0.0 ? "yes" : "no"));
       if(ended>=0)
          PrintFormat("[IND CHECK] source=%s historical overlapping IND=%s bounds=[%.8f,%.8f] stopped being active at=%s; not an active entry blocker.",
-                     EnumToString(sourceTF),zones[ended].id,zones[ended].low,zones[ended].high,TimeToString(zones[ended].until,TIME_DATE|TIME_SECONDS));
+                     EnumToString(sourceTF),zones[ended].id,zones[ended].low-padding,zones[ended].high+padding,TimeToString(zones[ended].until,TIME_DATE|TIME_SECONDS));
      }
    static void Wait(SMarcoIndWait &state, datetime pivot, datetime available,
                     datetime now, double low, double high)
@@ -146,22 +149,22 @@ public:
       state.rejectedAvailable=available; state.low=low; state.high=high;
      }
    bool SkipPivot(SMarcoIndWait &state, bool bull, datetime pivot, double price,
-                  datetime available, string &id, ENUM_TIMEFRAMES pivotTF=PERIOD_M1)
+                  datetime available, string &id, ENUM_TIMEFRAMES pivotTF=PERIOD_M1, double spread=0.0)
      {
       double low=0,high=0;
       // Was the pivot formed inside an IND known at that candle's close?
       // Do not erase that fact if the IND is swept before pivot confirmation.
       datetime formed=pivot+PeriodSeconds(pivotTF);
       if(formed>available) formed=available;
-      if(!CheckPivot() || !Inside(bull,price,formed,low,high,id)) return false;
+      if(!CheckPivot() || !Inside(bull,price,formed,low,high,id,spread)) return false;
       Wait(state,pivot,available,available,low,high);
       return true;
      }
    bool SkipPrice(SMarcoIndWait &state, bool bull, datetime pivot, datetime available,
-                  datetime now, double price, string &id)
+                  datetime now, double price, string &id, double spread=0.0)
      {
       double low=0,high=0;
-      if(!CheckPrice() || !Inside(bull,price,now,low,high,id)) return false;
+      if(!CheckPrice() || !Inside(bull,price,now,low,high,id,spread)) return false;
       Wait(state,pivot,available,now,low,high);
       return true;
      }
@@ -170,6 +173,7 @@ public:
      {
       if(!Enabled() || !state.waiting) return true;
       if(pivot<=state.rejectedPivot || available<=state.rejectedAvailable || pivot<state.since) return false;
+      // Stored wait bounds include the spread padding at rejection.
       // The original blocking IND remains the threshold even after it is swept.
       if(bull ? (price>=state.low || price<=setupLow) : (price<=state.high || price>=setupHigh)) return false;
       datetime knownAt=now>0 ? now : available;

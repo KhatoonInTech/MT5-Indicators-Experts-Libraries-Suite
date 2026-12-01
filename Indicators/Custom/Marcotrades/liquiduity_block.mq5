@@ -6,11 +6,13 @@
 //|                 With Interactive Anchor Slider & Manual DateTime |
 //+------------------------------------------------------------------+
 #property copyright "Marcotrades SMC Architecture"
-#property version   "1.26"
+#property version   "1.33"
 #property indicator_chart_window
 #property indicator_buffers 0
 #property indicator_plots   0
 
+#include <Custom\Marcotrades\ind_distance_engine.mqh>
+#include <Custom\Marcotrades\liquidity_ind_qualification.mqh>
 #include <Custom\Marcotrades\liquidity_blocks.mqh>
 #include <Custom\Marcotrades\symbol_units.mqh>
 #include <Custom\Marcotrades\history_context.mqh>
@@ -39,10 +41,13 @@ enum ENUM_LABEL_POS
 // =============================================================================
 // USER INPUT PARAMETERS
 // =============================================================================
+input group "Market Structure Confirmation"
+input ENUM_MS_CONFIRMATION_MODE InpMSConfirmationMode = MS_CONFIRM_OFF; // Compare candle C close with
+
 input group "=== Interactive Anchor Slider (Previous-Day Context) ==="
 input bool              InpUseAnchorSlider          = true;
-input datetime          InpAnchorDateTime           = D'2026.11.17 00:00';
-input datetime          InpEndTime                  = D'2026.11.17 23:59';; // Calculation End Time (0 for Current Time)
+input datetime          InpAnchorDateTime           = D'2026.11.26 00:00';
+input datetime          InpEndTime                  = D'2026.11.26 23:59';; // Calculation End Time (0 for Current Time)
 input string            InpAnchorName               = "SMC_Anchor";
 input color             InpAnchorColor              = clrDarkTurquoise;
 input bool              InpFadeUntilSelected        = true;
@@ -57,14 +62,15 @@ input bool              InpShowSwingHL              = true;
 input group "=== Liquidity Block Triggers ==="
 input bool              InpTrackSweepsAnywhere      = true;
 input bool              InpTrackPostInducementCHoCH = true;
+input bool            InpApplySameRuleOnBothTypeOfLBs = false; // IND: 1 extra structure when false, 2 when true; sweeps always 2
 input bool              InpApplyEntryLBPolicyToPreventionExits = false; // Apply entry-qualified LB rules to prevention and position exits
 
 input group "=== Liquidity Block Display & Visuals ==="
 input ENUM_LB_DISPLAY_MODE InpLBDisplayMode          = LB_DISPLAY_ALL;
-input bool              InpShowBullishLB            = true;
-input bool              InpShowBearishLB            = true;
-input bool              InpShowMitigatedLB          = true;
-input bool              showfreshLBonly             = true;
+input bool              InpShowBullishLB            = false;
+input bool              InpShowBearishLB            = false;
+input bool              InpShowMitigatedLB          = false;
+input bool              showfreshLBonly             = false;
 input color             InpColorBullishLB           = C'0,220,220';
 input color             InpColorBearishLB           = C'255,20,147';
 input color             InpColorMitigatedLB         = clrGray;
@@ -76,8 +82,10 @@ input string InpPipSizeOverrides = ""; // Same price-per-pip overrides as the tr
 
 input group "=== Inducement Rules ==="
 input bool            InpShowUnderlyingInducement = true;
-input int             InpMinTouches               = 2;
-input double          InpProximityPips            = 1.0;
+input int             InpMinTouches               = 5;
+input ENUM_MARCO_IND_DISTANCE_MODE InpProximityMode = IND_DISTANCE_PIPS; // Touch proximity distance mode
+input double InpProximityPercent = 0.01; // Touch proximity: % of zone midpoint price
+input double          InpProximityPips            = 10.0;
 input bool            InpShowBuyersInducement     = true;
 input bool            InpShowSellersInducement    = true;
 input bool            InpShowMitigatedInducement  = true;
@@ -86,6 +94,8 @@ input bool            InpStrictOriginPivots       = true;
 
 input group "=== Anti-Clustering & Zone Prolongation ==="
 input bool            InpMergeClusteredZones      = true;
+input ENUM_MARCO_IND_DISTANCE_MODE InpClusterToleranceMode = IND_DISTANCE_PIPS; // Cluster tolerance distance mode
+input double InpClusterTolerancePercent = 0.01; // Cluster tolerance: % of new candidate zone midpoint price
 input double          InpClusterTolerancePips     = 5.0;
 input bool            InpMergeExpandBounds        = false;
 
@@ -121,7 +131,7 @@ CSwingPOILogic*       spLogic  = NULL;
 COrderBlockLogic*     obLogic  = NULL;
 CFlipZoneLogic*       fzLogic  = NULL;
 CBreakerBlockLogic*   bbLogic  = NULL;
-CInducementLogic*     indLogic = NULL;
+CLiquidityInducementLogic* indLogic = NULL;
 CLiquidityBlockLogic* lbLogic  = NULL;
 
 string   g_dot_name               = "";
@@ -260,7 +270,7 @@ void ReinitEngines()
    fzLogic  = new CFlipZoneLogic();
    bbLogic  = new CBreakerBlockLogic();
 
-   indLogic = new CInducementLogic();
+   indLogic = new CLiquidityInducementLogic();
    indLogic.Init(InpMinTouches, InpProximityPips,
                  InpCheckDemandSupply, InpCheckOrderBlocks,
                  InpCheckSwingPOIs, InpCheckFlipZones,
@@ -406,6 +416,14 @@ void CheckAndCreateAnchorObjects()
 //+------------------------------------------------------------------+
 int OnInit()
   {
+   if(!CMarcoIndDistances::Configure(InpProximityMode,InpProximityPercent,InpProximityPips,
+                                    InpClusterToleranceMode,InpClusterTolerancePercent,InpClusterTolerancePips))
+      return INIT_PARAMETERS_INCORRECT;
+   PrintFormat("[IND DISTANCE MODES] proximity mode=%d percent=%.8g pips=%.8g; cluster mode=%d percent=%.8g pips=%.8g; percentages use zone midpoints.",
+               (int)InpProximityMode,InpProximityPercent,InpProximityPips,
+               (int)InpClusterToleranceMode,InpClusterTolerancePercent,InpClusterTolerancePips);
+   CMarketStructure::ConfigureConfirmation(InpMSConfirmationMode);
+   CLiquidityBlockLogic::ConfigureRegistration(InpApplySameRuleOnBothTypeOfLBs);
    g_marcoDailyLog.Start();
    if(InpUseAnchorSlider && InpEndTime>0 && InpAnchorDateTime>=InpEndTime)
      {
@@ -415,8 +433,8 @@ int OnInit()
    if(!CMarcoSymbolUnits::Configure(InpPipSizeOverrides)) return INIT_PARAMETERS_INCORRECT;
    SMarcoSymbolUnits units;
    if(!CMarcoSymbolUnits::Load(_Symbol,units)) return INIT_PARAMETERS_INCORRECT;
-   PrintFormat("[ZONE UNITS] %s pip=%.8f point=%.8f proximity=%.8f cluster=%.8f",
-               _Symbol,units.pip,units.point,InpProximityPips*units.pip,InpClusterTolerancePips*units.pip);
+   PrintFormat("[ZONE UNITS] %s pip=%.8f point=%.8f proximity=%s cluster=%s",
+               _Symbol,units.pip,units.point,CMarcoIndDistances::ProximityDescription(InpProximityPips,units.pip),CMarcoIndDistances::ClusterDescription(InpClusterTolerancePips,units.pip));
    g_dot_name   = InpAnchorName + "_Dot";
    g_vline_name = InpAnchorName + "_VLine";
    g_badge_name = InpAnchorName + "_Badge";
@@ -728,8 +746,7 @@ void TrackEntrySetupLBs(const datetime cutoff)
          g_entry_lb_states[index].armedTime=0;
         }
       if(g_entry_lb_states[index].armedTime>0) continue;
-      datetime structureTime=lbLogic.EntryTriggerStructureTime(lb.isBullish,lb.triggerType,
-                                                                lb.sweepLineTime,indLogic,ms,cutoff);
+      datetime structureTime=lbLogic.QualificationTime(lb,ms,cutoff);
       if(structureTime>0)
          g_entry_lb_states[index].armedTime=cutoff;
      }
@@ -952,8 +969,16 @@ int OnCalculate(const int rates_total,
    if(InpEndTime>0) extend_right=(datetime)MathMin(extend_right,endTime);
    string tfStr = ms.tf_str();
 
-// Render accepted raw LBs. The dropdown decides whether all raw blocks or only
-// the chronologically armed entry subset remains visible.
+// Remove a former drawing if its originating sequence was invalidated.
+// Internal raw candidates remain available to protection/exit consumers.
+   for(int l=0;l<lbLogic.m_candidates.Total();l++)
+     {
+      CLiquidityBlock* candidate=(CLiquidityBlock*)lbLogic.m_candidates.At(l);
+      if(candidate!=NULL && lbLogic.RegisteredQualificationTime(candidate.id,ms,time[window_count-1])<=0)
+         DeleteLiquidityBlockObjects(candidate);
+     }
+
+// Only fully registered blocks are labelled as ordinary liquidity blocks.
    for(int l = 0; l < lbLogic.m_liquidity_blocks.Total(); l++)
      {
       CLiquidityBlock* lb = (CLiquidityBlock*)lbLogic.m_liquidity_blocks.At(l);
@@ -976,26 +1001,32 @@ int OnCalculate(const int rates_total,
       for(int z = 0; z < indLogic.m_zones.Total(); z++)
         {
          CInducementZone* zone = (CInducementZone*)indLogic.m_zones.At(z);
-         if(zone == NULL || CheckPointer(zone) != POINTER_DYNAMIC || !zone.isInducement)
-            continue;
-
-         if(zone.isBullish && !InpShowBuyersInducement)
-            continue;
-         if(!zone.isBullish && !InpShowSellersInducement)
-            continue;
-         if(zone.isMitigated && !InpShowMitigatedInducement)
+         if(zone == NULL || CheckPointer(zone) != POINTER_DYNAMIC)
             continue;
 
          string boxId = "IND_" + zone.id;
          string lblId = boxId + "_lbl";
+
+         // Remove this exact record's old drawing when it is rejected or hidden.
+         // Other source types at the same origin retain their own qualification.
+         datetime displayKnownAt=0;
+         bool historicalOnly=false;
+         if(!indLogic.DisplayReady(z,displayKnownAt,historicalOnly) ||
+            (zone.isBullish && !InpShowBuyersInducement) ||
+            (!zone.isBullish && !InpShowSellersInducement) ||
+            (zone.isMitigated && !InpShowMitigatedInducement))
+           { ObjectDelete(0,boxId); ObjectDelete(0,lblId); continue; }
 
          // Draw from the source candle; qualification time remains separate for trading eligibility.
          datetime leftEdge=zone.createdTime;
          datetime rightEdge = zone.isMitigated ? zone.mitigationTime : extend_right;
          if(leftEdge<=0 || rightEdge<=leftEdge)
            { ObjectDelete(0,boxId); ObjectDelete(0,lblId); continue; }
-         string tooltip="Origin: "+TimeToString(zone.createdTime,TIME_DATE|TIME_MINUTES)+
-                        "\nIND known from: "+TimeToString(zone.qualifiedTime,TIME_DATE|TIME_MINUTES)+
+         string tooltip="Source: "+zone.sourceType+
+                        "\nZone ID: "+zone.id+
+                        "\nOrigin: "+TimeToString(zone.createdTime,TIME_DATE|TIME_MINUTES)+
+                        (historicalOnly ? "\nHistorical only; threshold confirmed at/after mitigation: " : "\nIND known from: ")+
+                        TimeToString(displayKnownAt,TIME_DATE|TIME_MINUTES)+
                         "\nTouches shown are the latest total, not the count at every historical candle.";
          color boxClr = zone.isBullish ? InpColorBuyerInducement : InpColorSellerInducement;
          if(zone.isMitigated)
@@ -1018,7 +1049,7 @@ int OnCalculate(const int rates_total,
          ObjectSetInteger(0, boxId, OBJPROP_COLOR, boxClr);
          ObjectSetString(0,boxId,OBJPROP_TOOLTIP,tooltip);
 
-         CLiquidityBlock* containingLB = lbLogic.GetContainingLiquidityBlock(zone);
+         CLiquidityBlock* containingLB = historicalOnly ? NULL : lbLogic.GetContainingLiquidityBlock(zone);
          bool mergeLabel = (containingLB != NULL && CheckPointer(containingLB) == POINTER_DYNAMIC);
          if(mergeLabel && containingLB.isBullish && !InpShowBullishLB)
             mergeLabel = false;
