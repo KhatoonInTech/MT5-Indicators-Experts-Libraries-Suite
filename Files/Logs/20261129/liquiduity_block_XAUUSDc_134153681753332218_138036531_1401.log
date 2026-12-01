@@ -1,0 +1,8 @@
+2026.11.29 12:16:23 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795782060 known=2026.11.27 12:32; fixed candidate validation.
+2026.11.29 12:16:24 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795759620 known=2026.11.27 13:34; fixed candidate validation.
+2026.11.29 12:16:24 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795786440 known=2026.11.27 13:49; fixed candidate validation.
+2026.11.29 12:16:26 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795792860 known=2026.11.27 15:34; fixed candidate validation.
+2026.11.29 12:16:27 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795797840 known=2026.11.27 16:53; fixed candidate validation.
+2026.11.29 12:16:29 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795804500 known=2026.11.27 19:07; fixed candidate validation.
+2026.11.29 12:16:30 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795806360 known=2026.11.27 19:29; fixed candidate validation.
+2026.11.29 12:17:15 [XAUUSDc,PERIOD_M1] [LIFECYCLE] Deinit reason=5

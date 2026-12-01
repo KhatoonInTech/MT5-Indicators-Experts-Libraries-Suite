@@ -1,0 +1,61 @@
+LATENCY / HISTORY VALIDATION
+
+Implemented for the backtest EA, chart simulator and live auto EA.
+ZigZag.mqh is byte-for-byte unchanged.
+
+Validation: 23/23 regression suites pass (baseline 20/22; two stale harness assumptions corrected).
+Every-bar market-context traces match for 3,122 recorded bars in each of the live and backtest contexts (6,244 total).
+Compile checks: 32/35 programs pass; remaining errors also occur in the untouched baseline.
+
+OFFLINE MARKET-CONTEXT TIMINGS (not full EA/broker runtime)
+backtest, us30_20261112_m1.csv: 37.238s -> 5.063s (7.36x); trace hashes identical.
+backtest, us30_20261117_guard_m1.csv: 41.924s -> 7.812s (5.37x); trace hashes identical.
+live, us30_20261112_m1.csv: 16.561s -> 4.174s (3.97x); trace hashes identical.
+live, us30_20261117_guard_m1.csv: 28.097s -> 6.214s (4.52x); trace hashes identical.
+
+14 identical candle requests: 14 native reads -> 1.
+100 routine diagnostic records: 100 flushes -> 1; urgent records still flush immediately.
+
+RETAINED ORIGINAL IMPLEMENTATION
+Mutable ZigZag/market-structure/IND/LB engine instances remain private; full graph sharing has not passed an end-to-end equivalence gate.
+Current candle and executable price requests, broker retries, durable trade-state saves and trade decisions retain their existing paths.
+
+LIMITS
+Market-context traces are compared every bar; these are not complete EA/broker execution traces.
+No end-to-end timing for the nine-symbol MT5 batch or live-order execution is claimed.
+Timings are individual offline samples on a busy machine; no full-EA speed multiplier is guaranteed.
+No assertion of identical broker fills under different wall-clock execution timing.
+
+BUILD OUTPUT
+C:\Users\Super\AppData\Local\Temp\marco_latency_build
+Compiled into isolated staging; existing terminal EX5 files not replaced and no live trading was started or restarted.
+
+PRE-EXISTING COMPILE FAILURES
+Experts\Custom EAs\Backtesting\liquidity_swept.mq5: Result: 2 errors, 0 warnings; baseline: Result: 2 errors, 0 warnings
+Indicators\Custom\HEATMAP\xauusd_heatmap.mq5: Result: 2 errors, 0 warnings; baseline: Result: 2 errors, 0 warnings
+Indicators\Custom\Marcotrades\Inducements.mq5: Result: 4 errors, 25 warnings; baseline: Result: 4 errors, 25 warnings
+
+EXACT CHANGED SOURCE / TEST / REPORT FILES
+Experts/Custom EAs/Backtesting/marco_backtest_ea.mq5
+Experts/Custom EAs/Marcotrades/marco_live_auto_ea.mq5
+Include/Custom/General/daily_log.mqh
+Include/Custom/Marcotrades/Inducements.mqh
+Include/Custom/Marcotrades/calculation_context.mqh
+Include/Custom/Marcotrades/calculation_pool.mqh
+Include/Custom/Marcotrades/marco_backtest.mqh
+Include/Custom/Marcotrades/marco_live_auto.mqh
+Include/Custom/Marcotrades/replay_queue.mqh
+Indicators/Custom/Marcotrades/marco_backtest_trades.mq5
+Tests/Marcotrades/replay_us30_context.py
+Tests/Marcotrades/run_daily_log_tests.py
+Tests/Marcotrades/run_history_context_tests.py
+Tests/Marcotrades/run_ind_structure_tests.py
+Tests/Marcotrades/run_indicator_cache_tests.py
+Tests/Marcotrades/run_latency_replay_benchmark.py
+Tests/Marcotrades/run_latency_tests.py
+Tests/Marcotrades/run_lb_cluster_tests.py
+Tools/instrument_daily_logging.py
+Tests/Marcotrades/latency_validation.json
+Tests/Marcotrades/latency_validation.txt
+
+Existing user/terminal log changes are excluded. No PDF or trading-rule changes were made.

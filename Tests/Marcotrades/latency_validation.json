@@ -1,0 +1,644 @@
+{
+  "changed_files": [
+    "Experts/Custom EAs/Backtesting/marco_backtest_ea.mq5",
+    "Experts/Custom EAs/Marcotrades/marco_live_auto_ea.mq5",
+    "Include/Custom/General/daily_log.mqh",
+    "Include/Custom/Marcotrades/Inducements.mqh",
+    "Include/Custom/Marcotrades/calculation_context.mqh",
+    "Include/Custom/Marcotrades/calculation_pool.mqh",
+    "Include/Custom/Marcotrades/marco_backtest.mqh",
+    "Include/Custom/Marcotrades/marco_live_auto.mqh",
+    "Include/Custom/Marcotrades/replay_queue.mqh",
+    "Indicators/Custom/Marcotrades/marco_backtest_trades.mq5",
+    "Tests/Marcotrades/replay_us30_context.py",
+    "Tests/Marcotrades/run_daily_log_tests.py",
+    "Tests/Marcotrades/run_history_context_tests.py",
+    "Tests/Marcotrades/run_ind_structure_tests.py",
+    "Tests/Marcotrades/run_indicator_cache_tests.py",
+    "Tests/Marcotrades/run_latency_replay_benchmark.py",
+    "Tests/Marcotrades/run_latency_tests.py",
+    "Tests/Marcotrades/run_lb_cluster_tests.py",
+    "Tools/instrument_daily_logging.py",
+    "Tests/Marcotrades/latency_validation.json",
+    "Tests/Marcotrades/latency_validation.txt"
+  ],
+  "baseline_revision": "dc0d8527532b696ca793591f5791cfc9f2f1efba",
+  "zigzag_sha256_unchanged": "949bc8de05d8731e0ccfb0ef70e429a0e182a6fa1eddd56b5564863a97d152a5",
+  "runtime_build_directory": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build",
+  "deployment": "Compiled into isolated staging; existing terminal EX5 files not replaced and no live trading was started or restarted.",
+  "implemented": [
+    "Two-pass history queue and readiness diagnostics",
+    "Clean symbol-group replay when a late timeframe joins",
+    "100 ms backtest timer / 50 ms soft timestamp budget",
+    "Per-callback closed-candle read pool and live bar-availability cache",
+    "Persistent live symbol groups",
+    "Indexed registered zones and early duplicate rejection",
+    "Ordered buffering of explicitly routine logs",
+    "Actual replay progress and incomplete-coverage reporting"
+  ],
+  "retained_original_path": [
+    "Mutable ZigZag/market-structure/IND/LB engine instances remain private; full graph sharing has not passed an end-to-end equivalence gate.",
+    "Current candle and executable price requests, broker retries, durable trade-state saves and trade decisions retain their existing paths."
+  ],
+  "validation_limits": [
+    "Market-context traces are compared every bar; these are not complete EA/broker execution traces.",
+    "No end-to-end timing for the nine-symbol MT5 batch or live-order execution is claimed.",
+    "Timings are individual offline samples on a busy machine; no full-EA speed multiplier is guaranteed.",
+    "No assertion of identical broker fills under different wall-clock execution timing."
+  ],
+  "baseline_tests": [
+    {
+      "test": "run_broker_execution_tests.py",
+      "code": 0,
+      "seconds": 7.983718000003137,
+      "output": "PASS: 40 broker replay/recording checks, plus log importer checks\n"
+    },
+    {
+      "test": "run_daily_log_tests.py",
+      "code": 1,
+      "seconds": 9.54589790001046,
+      "output": "27 daily logging assertions passed\n4 explicit program-name assertions passed\nTraceback (most recent call last):\n  File \"C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_baseline_msi1osim\\Tests\\Marcotrades\\run_daily_log_tests.py\", line 131, in <module>\n    assert text.startswith('#define MARCO_LOG_PROGRAM \"'+program.stem+'\"'),program\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_baseline_msi1osim\\Experts\\Custom EAs\\POI_Detector\\backtest.mq5\n"
+    },
+    {
+      "test": "run_entry_sizing_tests.py",
+      "code": 0,
+      "seconds": 7.088974199985387,
+      "output": "PASS: 905 live/backtest sizing checks (parity, buffered SL, remaining exposure, free margin, broker limits and risk validation)\n"
+    },
+    {
+      "test": "run_entry_trigger_structure_tests.py",
+      "code": 0,
+      "seconds": 11.869407799997134,
+      "output": "108 entry-trigger structure assertions passed\n"
+    },
+    {
+      "test": "run_history_context_tests.py",
+      "code": 0,
+      "seconds": 17.708297600009246,
+      "output": "TF=1 prior pivots and market structure carried; uninterrupted replay matches\nTF=2 prior pivots and market structure carried; uninterrupted replay matches\nTF=3 prior pivots and market structure carried; uninterrupted replay matches\nTF=4 prior pivots and market structure carried; uninterrupted replay matches\nTF=5 prior pivots and market structure carried; uninterrupted replay matches\nTF=10 prior pivots and market structure carried; uninterrupted replay matches\nTF=12 prior pivots and market structure carried; uninterrupted replay matches\nTF=15 prior pivots and market structure carried; uninterrupted replay matches\nTF=30 prior pivots and market structure carried; uninterrupted replay matches\nTF=60 prior pivots and market structure carried; uninterrupted replay matches\n3895 history/rollover assertions passed; production integration guards passed\n"
+    },
+    {
+      "test": "run_ind_structure_tests.py",
+      "code": 1,
+      "seconds": 2.1718447000021115,
+      "output": "Traceback (most recent call last):\n  File \"C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_baseline_msi1osim\\Tests\\Marcotrades\\run_ind_structure_tests.py\", line 75, in <module>\n    loop=visual[visual.index('   for(int i = start; i < rates_total; i++)'):]\n                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nValueError: substring not found\n"
+    },
+    {
+      "test": "run_indicator_cache_tests.py",
+      "code": 0,
+      "seconds": 10.25879160000477,
+      "output": "PASS: 80 cache/lifecycle checks; all-TF records, unfinished batch restart, overlap, filters, invalidation and corruption\n"
+    },
+    {
+      "test": "run_lb_cluster_tests.py",
+      "code": 0,
+      "seconds": 24.585745099990163,
+      "output": "PASS: 557 LB cluster, persistence and chronological scheduling checks\nPASS: premature cluster retirement mutation rejected\n"
+    },
+    {
+      "test": "run_lb_extension_tests.py",
+      "code": 0,
+      "seconds": 6.915649500006111,
+      "output": "PASS: 95 LB extension checks: actual engine, both directions, simultaneous TFs, source preference, 75% threshold, deduplication\n"
+    },
+    {
+      "test": "run_lb_tf_preference_tests.py",
+      "code": 0,
+      "seconds": 16.033593300002394,
+      "output": "PASS: 432 lower-TF preference and production publisher checks\nPASS: three-client wiring, cache isolation and directional-overlap mutation checks\n"
+    },
+    {
+      "test": "run_liquidity_warmup_tests.py",
+      "code": 0,
+      "seconds": 4.117392299987841,
+      "output": "TF 1: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 2: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 3: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 4: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 5: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 10: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 12: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 15: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 30: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 60: anchor, intraday anchor, lookback, weekend and missing history passed\n358 liquidity warmup assertions passed; midnight reset/integration guards passed\n"
+    },
+    {
+      "test": "run_m1_touch_tests.py",
+      "code": 0,
+      "seconds": 26.918408099998487,
+      "output": "PASS: 648 M1/setup IND, waiting, first-pivot and expiry checks (both directions)\nPASS: old tick-only behavior reproduces the missed first touch\nPASS: restoring the stale saved-pivot behavior fails the replacement regression\n"
+    },
+    {
+      "test": "run_opposing_entry_tests.py",
+      "code": 0,
+      "seconds": 16.602474099985557,
+      "output": "PASS: 77 opposing-structure/qualified-leg checks, including recorded ETHUSDc decision\nPASS: restoring CHoCH-only entry filter fails regression\n"
+    },
+    {
+      "test": "run_opposing_entry_wait_tests.py",
+      "code": 0,
+      "seconds": 8.717031699983636,
+      "output": "1080 opposing-entry wait assertions passed\n"
+    },
+    {
+      "test": "run_opposing_sequence_tests.py",
+      "code": 0,
+      "seconds": 9.518805800005794,
+      "output": "1028 opposing-sequence assertions passed\n"
+    },
+    {
+      "test": "run_opposite_position_tests.py",
+      "code": 0,
+      "seconds": 10.020419700013008,
+      "output": "PASS: 206 opposite-position checks\nPASS: restoring the former missing-direction check fails regression\n"
+    },
+    {
+      "test": "run_pivot_entry_tests.py",
+      "code": 0,
+      "seconds": 3.933920899988152,
+      "output": "253 pivot-entry and first-candle exit checks passed\nThree-client configuration, cache key and unchanged ZigZag verified\n"
+    },
+    {
+      "test": "run_staged_tp_tests.py",
+      "code": 0,
+      "seconds": 9.349866100004874,
+      "output": "PASS: 12534 assertions; staged TP, structural exits, half-remaining sizing, durable broker retries and v1 migration\n"
+    },
+    {
+      "test": "run_structure_exit_tests.py",
+      "code": 0,
+      "seconds": 7.211303300020518,
+      "output": "PASS: 56 structural-exit checks (both directions, causal links, time availability, overlap, precedence)\n"
+    },
+    {
+      "test": "run_structure_only_tests.py",
+      "code": 0,
+      "seconds": 32.63670539998566,
+      "output": "TF 1: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 2: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 3: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 4: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 5: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 10: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 12: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 15: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 30: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 60: same swings/structure; no warmup zones/drawings; new-day zones allowed\n72368 structure-only warmup checks passed\n"
+    },
+    {
+      "test": "run_symbol_units_tests.py",
+      "code": 0,
+      "seconds": 5.962241500004893,
+      "output": "PASS: 6941 symbol-unit/buffer/stop-grid checks\n"
+    },
+    {
+      "test": "run_zone_context_tests.py",
+      "code": 0,
+      "seconds": 5.588992400007555,
+      "output": "PASS: 21 production LB context checks\n"
+    }
+  ],
+  "tests": [
+    {
+      "test": "run_broker_execution_tests.py",
+      "code": 0,
+      "seconds": 23.63801880000392,
+      "output": "PASS: 40 broker replay/recording checks, plus log importer checks\n"
+    },
+    {
+      "test": "run_daily_log_tests.py",
+      "code": 0,
+      "seconds": 33.61418460001005,
+      "output": "35 daily logging assertions passed\n4 explicit program-name assertions passed\n50 custom programs wired to daily logging\n"
+    },
+    {
+      "test": "run_entry_sizing_tests.py",
+      "code": 0,
+      "seconds": 15.567612499988172,
+      "output": "PASS: 905 live/backtest sizing checks (parity, buffered SL, remaining exposure, free margin, broker limits and risk validation)\n"
+    },
+    {
+      "test": "run_entry_trigger_structure_tests.py",
+      "code": 0,
+      "seconds": 25.074514100007946,
+      "output": "108 entry-trigger structure assertions passed\n"
+    },
+    {
+      "test": "run_history_context_tests.py",
+      "code": 0,
+      "seconds": 41.67854890000308,
+      "output": "TF=1 prior pivots and market structure carried; uninterrupted replay matches\nTF=2 prior pivots and market structure carried; uninterrupted replay matches\nTF=3 prior pivots and market structure carried; uninterrupted replay matches\nTF=4 prior pivots and market structure carried; uninterrupted replay matches\nTF=5 prior pivots and market structure carried; uninterrupted replay matches\nTF=10 prior pivots and market structure carried; uninterrupted replay matches\nTF=12 prior pivots and market structure carried; uninterrupted replay matches\nTF=15 prior pivots and market structure carried; uninterrupted replay matches\nTF=30 prior pivots and market structure carried; uninterrupted replay matches\nTF=60 prior pivots and market structure carried; uninterrupted replay matches\n3895 history/rollover assertions passed; production integration guards passed\n"
+    },
+    {
+      "test": "run_ind_structure_tests.py",
+      "code": 0,
+      "seconds": 4.993690700008301,
+      "output": "PASS: 88 shared IND before/after structure checks (both directions, causal cutoff, qualification, clustering)\n"
+    },
+    {
+      "test": "run_indicator_cache_tests.py",
+      "code": 0,
+      "seconds": 5.800389200012432,
+      "output": "PASS: 80 cache/lifecycle checks; all-TF records, unfinished batch restart, overlap, filters, invalidation and corruption\n"
+    },
+    {
+      "test": "run_latency_tests.py",
+      "code": 0,
+      "seconds": 27.120893200015416,
+      "output": "Pool/index/queue tests passed; identical range reads: 14 -> 1 (92.86% fewer).\nArtifacts: C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_tests_oebr9a_o\n"
+    },
+    {
+      "test": "run_lb_cluster_tests.py",
+      "code": 0,
+      "seconds": 13.973930899985135,
+      "output": "PASS: 557 LB cluster, persistence and chronological scheduling checks\nPASS: premature cluster retirement mutation rejected\n"
+    },
+    {
+      "test": "run_lb_extension_tests.py",
+      "code": 0,
+      "seconds": 15.824680499994429,
+      "output": "PASS: 95 LB extension checks: actual engine, both directions, simultaneous TFs, source preference, 75% threshold, deduplication\n"
+    },
+    {
+      "test": "run_lb_tf_preference_tests.py",
+      "code": 0,
+      "seconds": 32.272961200011196,
+      "output": "PASS: 432 lower-TF preference and production publisher checks\nPASS: three-client wiring, cache isolation and directional-overlap mutation checks\n"
+    },
+    {
+      "test": "run_liquidity_warmup_tests.py",
+      "code": 0,
+      "seconds": 4.814397900016047,
+      "output": "TF 1: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 2: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 3: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 4: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 5: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 10: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 12: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 15: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 30: anchor, intraday anchor, lookback, weekend and missing history passed\nTF 60: anchor, intraday anchor, lookback, weekend and missing history passed\n358 liquidity warmup assertions passed; midnight reset/integration guards passed\n"
+    },
+    {
+      "test": "run_m1_touch_tests.py",
+      "code": 0,
+      "seconds": 28.36039859999437,
+      "output": "PASS: 648 M1/setup IND, waiting, first-pivot and expiry checks (both directions)\nPASS: old tick-only behavior reproduces the missed first touch\nPASS: restoring the stale saved-pivot behavior fails the replacement regression\n"
+    },
+    {
+      "test": "run_opposing_entry_tests.py",
+      "code": 0,
+      "seconds": 16.70589480001945,
+      "output": "PASS: 77 opposing-structure/qualified-leg checks, including recorded ETHUSDc decision\nPASS: restoring CHoCH-only entry filter fails regression\n"
+    },
+    {
+      "test": "run_opposing_entry_wait_tests.py",
+      "code": 0,
+      "seconds": 8.54414509999333,
+      "output": "1080 opposing-entry wait assertions passed\n"
+    },
+    {
+      "test": "run_opposing_sequence_tests.py",
+      "code": 0,
+      "seconds": 6.7836990999931,
+      "output": "1028 opposing-sequence assertions passed\n"
+    },
+    {
+      "test": "run_opposite_position_tests.py",
+      "code": 0,
+      "seconds": 6.175017300003674,
+      "output": "PASS: 206 opposite-position checks\nPASS: restoring the former missing-direction check fails regression\n"
+    },
+    {
+      "test": "run_pivot_entry_tests.py",
+      "code": 0,
+      "seconds": 2.6177430999814533,
+      "output": "253 pivot-entry and first-candle exit checks passed\nThree-client configuration, cache key and unchanged ZigZag verified\n"
+    },
+    {
+      "test": "run_staged_tp_tests.py",
+      "code": 0,
+      "seconds": 4.880654699984007,
+      "output": "PASS: 12534 assertions; staged TP, structural exits, half-remaining sizing, durable broker retries and v1 migration\n"
+    },
+    {
+      "test": "run_structure_exit_tests.py",
+      "code": 0,
+      "seconds": 4.623545599984936,
+      "output": "PASS: 56 structural-exit checks (both directions, causal links, time availability, overlap, precedence)\n"
+    },
+    {
+      "test": "run_structure_only_tests.py",
+      "code": 0,
+      "seconds": 19.95299089999753,
+      "output": "TF 1: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 2: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 3: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 4: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 5: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 10: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 12: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 15: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 30: same swings/structure; no warmup zones/drawings; new-day zones allowed\nTF 60: same swings/structure; no warmup zones/drawings; new-day zones allowed\n72368 structure-only warmup checks passed\n"
+    },
+    {
+      "test": "run_symbol_units_tests.py",
+      "code": 0,
+      "seconds": 4.142073700000765,
+      "output": "PASS: 6941 symbol-unit/buffer/stop-grid checks\n"
+    },
+    {
+      "test": "run_zone_context_tests.py",
+      "code": 0,
+      "seconds": 4.467185799992876,
+      "output": "PASS: 21 production LB context checks\n"
+    }
+  ],
+  "compilation": [
+    {
+      "path": "Experts\\Custom EAs\\Alerting System\\LIQUIDITY_SWEPT.mq5",
+      "result": "Result: 0 errors, 0 warnings, 12916 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.694266400008928,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Alerting System\\LIQUIDITY_SWEPT.mq5.quoted.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Alerting System\\OandaHeatmapEA.mq5",
+      "result": "Result: 0 errors, 0 warnings, 1783 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.6827219999977387,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Alerting System\\OandaHeatmapEA.mq5.quoted.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Alerting System\\SwingPOI_proximities.mq5",
+      "result": "Result: 0 errors, 0 warnings, 7790 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.6588558999937959,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Alerting System\\SwingPOI_proximities.mq5.quoted.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Alerting System\\Zone Mitigation.mq5",
+      "result": "Result: 0 errors, 0 warnings, 11738 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.6361997000058182,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Alerting System\\Zone Mitigation.mq5.quoted.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Alerting System\\zone_touch.mq5",
+      "result": "Result: 0 errors, 2 warnings, 9256 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.6107837000163272,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Alerting System\\zone_touch.mq5.quoted.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Backtesting\\backtest.mq5",
+      "result": "Result: 0 errors, 0 warnings, 7422 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.6189544000080787,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Backtesting\\backtest.mq5.quoted.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Backtesting\\bestest.mq5",
+      "result": "Result: 0 errors, 0 warnings, 4289 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.5739352000236977,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Backtesting\\bestest.mq5.quoted.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Backtesting\\liquidity_swept.mq5",
+      "result": "Result: 2 errors, 0 warnings",
+      "seconds": 0.5417587000119966,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Backtesting\\liquidity_swept.mq5.quoted.log",
+      "baseline_result": "Result: 2 errors, 0 warnings",
+      "baseline_log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_baseline_msi1osim\\Experts\\Custom EAs\\Backtesting\\liquidity_swept.mq5.baseline.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Backtesting\\marco_backtest_ea.mq5",
+      "result": "Result: 0 errors, 12 warnings, 12505 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.548105800000485,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Backtesting\\marco_backtest_ea.mq5.quoted.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Guardrails\\Guardrails_Management.mq5",
+      "result": "Result: 0 errors, 0 warnings, 1663 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.5584604000032414,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Guardrails\\Guardrails_Management.mq5.quoted.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Guardrails\\GUARDRAIS PROTECTION.mq5",
+      "result": "Result: 0 errors, 1 warnings, 5795 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.5865622000128496,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Guardrails\\GUARDRAIS PROTECTION.mq5.quoted.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Marcotrades\\Guarded_Liquidity.mq5",
+      "result": "Result: 0 errors, 1 warnings, 8136 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.571567499981029,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Marcotrades\\Guarded_Liquidity.mq5.quoted.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Marcotrades\\Marco_DaVinci_EA.mq5",
+      "result": "Result: 0 errors, 1 warnings, 7207 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.5751202999963425,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Marcotrades\\Marco_DaVinci_EA.mq5.quoted.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Marcotrades\\marco_live_auto_ea.mq5",
+      "result": "Result: 0 errors, 0 warnings, 42226 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.5016098999767564,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Marcotrades\\marco_live_auto_ea.mq5.final.log"
+    },
+    {
+      "path": "Experts\\Custom EAs\\Marcotrades\\marco_live_ea.mq5",
+      "result": "Result: 0 errors, 1 warnings, 5102 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.6316095999791287,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Experts\\Custom EAs\\Marcotrades\\marco_live_ea.mq5.quoted.log"
+    },
+    {
+      "path": "Indicators\\Custom\\General\\Anchored_VWAP.mq5",
+      "result": "Result: 0 errors, 1 warnings, 2421 ms elapsed, cpu='X64 Regular'",
+      "seconds": 3.2782308000023477,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\General\\Anchored_VWAP.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\General\\bar_replay.mq5",
+      "result": "Result: 0 errors, 0 warnings, 2838 ms elapsed, cpu='X64 Regular'",
+      "seconds": 3.662376400025096,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\General\\bar_replay.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\General\\session_detector.mq5",
+      "result": "Result: 0 errors, 6 warnings, 2134 ms elapsed, cpu='X64 Regular'",
+      "seconds": 2.856353399984073,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\General\\session_detector.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\HEATMAP\\heatmap.mq5",
+      "result": "Result: 0 errors, 0 warnings, 2061 ms elapsed, cpu='X64 Regular'",
+      "seconds": 2.890712899999926,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\HEATMAP\\heatmap.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\HEATMAP\\Heatmap_Nuclear.mq5",
+      "result": "Result: 0 errors, 0 warnings, 2245 ms elapsed, cpu='X64 Regular'",
+      "seconds": 3.0835653000103775,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\HEATMAP\\Heatmap_Nuclear.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\HEATMAP\\xauusd_heatmap.mq5",
+      "result": "Result: 2 errors, 0 warnings",
+      "seconds": 1.1771135999879334,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\HEATMAP\\xauusd_heatmap.compile.log",
+      "baseline_result": "Result: 2 errors, 0 warnings",
+      "baseline_log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_baseline_msi1osim\\Indicators\\Custom\\HEATMAP\\xauusd_heatmap.mq5.baseline.log"
+    },
+    {
+      "path": "Indicators\\Custom\\HEATMAP\\xauusd_heatmap_1.mq5",
+      "result": "Result: 0 errors, 0 warnings, 2474 ms elapsed, cpu='X64 Regular'",
+      "seconds": 3.4402539000147954,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\HEATMAP\\xauusd_heatmap_1.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\Marcotrades\\Inducements.mq5",
+      "result": "Result: 4 errors, 25 warnings",
+      "seconds": 0.8383396999852266,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\Marcotrades\\Inducements.compile.log",
+      "baseline_result": "Result: 4 errors, 25 warnings",
+      "baseline_log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_baseline_msi1osim\\Indicators\\Custom\\Marcotrades\\Inducements.mq5.baseline.log"
+    },
+    {
+      "path": "Indicators\\Custom\\Marcotrades\\liquiduity_block.mq5",
+      "result": "Result: 0 errors, 25 warnings, 9813 ms elapsed, cpu='X64 Regular'",
+      "seconds": 10.577132300008088,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\Marcotrades\\liquiduity_block.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\Marcotrades\\marco_backtest_trades.mq5",
+      "result": "Result: 0 errors, 12 warnings, 44334 ms elapsed, cpu='X64 Regular'",
+      "seconds": 20.655017500015674,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\Marcotrades\\marco_backtest_trades.mq5.final.log"
+    },
+    {
+      "path": "Indicators\\Custom\\Marcotrades\\Marco_Liquidity_Visualizer.mq5",
+      "result": "Result: 0 errors, 1 warnings, 5061 ms elapsed, cpu='X64 Regular'",
+      "seconds": 5.77031639998313,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\Marcotrades\\Marco_Liquidity_Visualizer.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\ZigZag\\BreakerBlocks.mq5",
+      "result": "Result: 0 errors, 14 warnings, 5644 ms elapsed, cpu='X64 Regular'",
+      "seconds": 6.317477200005669,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\ZigZag\\BreakerBlocks.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\ZigZag\\Demand_Supply.mq5",
+      "result": "Result: 0 errors, 2 warnings, 4060 ms elapsed, cpu='X64 Regular'",
+      "seconds": 4.6585580999962986,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\ZigZag\\Demand_Supply.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\ZigZag\\FlipZone.mq5",
+      "result": "Result: 0 errors, 7 warnings, 4029 ms elapsed, cpu='X64 Regular'",
+      "seconds": 4.735814199986635,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\ZigZag\\FlipZone.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\ZigZag\\Full Market Structure.mq5",
+      "result": "Result: 0 errors, 0 warnings, 5026 ms elapsed, cpu='X64 Regular'",
+      "seconds": 0.4182986000087112,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\ZigZag\\Full Market Structure.mq5.quoted.log"
+    },
+    {
+      "path": "Indicators\\Custom\\ZigZag\\liquidity.mq5",
+      "result": "Result: 0 errors, 6 warnings, 2230 ms elapsed, cpu='X64 Regular'",
+      "seconds": 2.7945465000229888,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\ZigZag\\liquidity.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\ZigZag\\Oderblock.mq5",
+      "result": "Result: 0 errors, 2 warnings, 3434 ms elapsed, cpu='X64 Regular'",
+      "seconds": 3.9824537999811582,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\ZigZag\\Oderblock.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\ZigZag\\SwingPOIs.mq5",
+      "result": "Result: 0 errors, 2 warnings, 3324 ms elapsed, cpu='X64 Regular'",
+      "seconds": 3.8873683999991044,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\ZigZag\\SwingPOIs.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\ZigZag\\Test_MarketStructure.mq5",
+      "result": "Result: 0 errors, 1 warnings, 3026 ms elapsed, cpu='X64 Regular'",
+      "seconds": 3.597238100017421,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\ZigZag\\Test_MarketStructure.compile.log"
+    },
+    {
+      "path": "Indicators\\Custom\\ZigZag\\ZigZag.mq5",
+      "result": "Result: 0 errors, 0 warnings, 2096 ms elapsed, cpu='X64 Regular'",
+      "seconds": 2.668158999993466,
+      "log": "C:\\Users\\Super\\AppData\\Local\\Temp\\marco_latency_build\\Indicators\\Custom\\ZigZag\\ZigZag.compile.log"
+    }
+  ],
+  "market_context_benchmarks": [
+    {
+      "engine": "backtest",
+      "version": "baseline",
+      "fixture": "us30_20261112_m1.csv",
+      "bars": 1381,
+      "calculation_ms": 37237.9,
+      "sha256": "e4cbb0e5ccd677f390386f02f1f488b13c645b086f528c94b8e0dbba9b2cb03e"
+    },
+    {
+      "engine": "backtest",
+      "version": "baseline",
+      "fixture": "us30_20261117_guard_m1.csv",
+      "bars": 1741,
+      "calculation_ms": 41924.4,
+      "sha256": "163abf6c714e2be90205eaa178e9386f4fdf7e45e292a8417a5bf225021cb866"
+    },
+    {
+      "engine": "backtest",
+      "version": "optimized",
+      "fixture": "us30_20261112_m1.csv",
+      "bars": 1381,
+      "calculation_ms": 5062.72,
+      "sha256": "e4cbb0e5ccd677f390386f02f1f488b13c645b086f528c94b8e0dbba9b2cb03e"
+    },
+    {
+      "engine": "backtest",
+      "version": "optimized",
+      "fixture": "us30_20261117_guard_m1.csv",
+      "bars": 1741,
+      "calculation_ms": 7811.96,
+      "sha256": "163abf6c714e2be90205eaa178e9386f4fdf7e45e292a8417a5bf225021cb866"
+    },
+    {
+      "engine": "live",
+      "version": "baseline",
+      "fixture": "us30_20261112_m1.csv",
+      "bars": 1381,
+      "calculation_ms": 16560.6,
+      "sha256": "e4cbb0e5ccd677f390386f02f1f488b13c645b086f528c94b8e0dbba9b2cb03e"
+    },
+    {
+      "engine": "live",
+      "version": "baseline",
+      "fixture": "us30_20261117_guard_m1.csv",
+      "bars": 1741,
+      "calculation_ms": 28096.8,
+      "sha256": "163abf6c714e2be90205eaa178e9386f4fdf7e45e292a8417a5bf225021cb866"
+    },
+    {
+      "engine": "live",
+      "version": "optimized",
+      "fixture": "us30_20261112_m1.csv",
+      "bars": 1381,
+      "calculation_ms": 4174.47,
+      "sha256": "e4cbb0e5ccd677f390386f02f1f488b13c645b086f528c94b8e0dbba9b2cb03e"
+    },
+    {
+      "engine": "live",
+      "version": "optimized",
+      "fixture": "us30_20261117_guard_m1.csv",
+      "bars": 1741,
+      "calculation_ms": 6213.76,
+      "sha256": "163abf6c714e2be90205eaa178e9386f4fdf7e45e292a8417a5bf225021cb866"
+    }
+  ],
+  "additional_checks": [
+    "Updated indicator low-publication-rate lifecycle test passes after deleting a collected scenario.",
+    "Final cache/lifecycle suite rerun passes after version update.",
+    "Packaging scripts in Tools/VpsTransfer and desktop MLQH FILES recursively include new headers; unchanged.",
+    "Production live symbol-group builder tested with non-contiguous duplicate symbols; original scan order retained."
+  ],
+  "read_pool_operation_benchmark": {
+    "identical_requests": 14,
+    "underlying_reads_before": 14,
+    "underlying_reads_after": 1
+  },
+  "routine_log_operation_benchmark": {
+    "records": 100,
+    "flushes_before": 100,
+    "flushes_after": 1
+  },
+  "source_sha256": {
+    "Experts/Custom EAs/Backtesting/marco_backtest_ea.mq5": "850705e21bb187a32a45ed5926154126bbf7e60221f67a33ffe108ba381541bc",
+    "Experts/Custom EAs/Marcotrades/marco_live_auto_ea.mq5": "272a3b960c66241567733f846934b5150b91b064cdca7078d64cc66c941afdaf",
+    "Include/Custom/General/daily_log.mqh": "1bceef3c5695d0013ea61364e0cddddd959e54978e08f7175965bdbe934a9451",
+    "Include/Custom/Marcotrades/Inducements.mqh": "91d56ab8d76f3298a8fc8715c2f39e86bcd4f95b4dc948490edae2b7705795ac",
+    "Include/Custom/Marcotrades/calculation_context.mqh": "3774871f064546d72070266d53b4964eda3b73097a8d667a16e7bf33962b4cc6",
+    "Include/Custom/Marcotrades/calculation_pool.mqh": "420a4c42af6818afc68435230c920e042aaa1c01817db0adb13ce5b7805e9802",
+    "Include/Custom/Marcotrades/marco_backtest.mqh": "9309504c2eddd51aabac0e081e3ef0a42b578e421e3b57d33ede69bd15302225",
+    "Include/Custom/Marcotrades/marco_live_auto.mqh": "782d228702f153f4d8c8604891ba1d7c1d6e145e46bf110bc76586f56f46c412",
+    "Include/Custom/Marcotrades/replay_queue.mqh": "8a943498f5aebb653f496e14692a48c1455edbab2f5f5f0c95c02bae75467263",
+    "Indicators/Custom/Marcotrades/marco_backtest_trades.mq5": "94685b6ed5937a815b20d920b5ee4d45127890e48a918500647d1cc0fc630db2",
+    "Tests/Marcotrades/replay_us30_context.py": "af2520a8d7d00bf20abb3f250c43b9ff791456e63b815e1d69906117ae309a7d",
+    "Tests/Marcotrades/run_daily_log_tests.py": "7604ae5ce5e8069f43d53b5bedd74dfdb518109f515d03874e79c7560986b9cb",
+    "Tests/Marcotrades/run_history_context_tests.py": "f6069afb1c3f6e794b18d2731ff9126954ff054a2011c12a8be3807a04653ee5",
+    "Tests/Marcotrades/run_ind_structure_tests.py": "cfa9ac358c408e79bfd809e15e84efdf6d4c16d12b2f9ab3342f0cfd121fbbd2",
+    "Tests/Marcotrades/run_indicator_cache_tests.py": "18b7b146260283c86f4972643ddc9c068c48640fb70ebff4862cd96c98cc47e0",
+    "Tests/Marcotrades/run_latency_replay_benchmark.py": "a00bcf36f018a9c1fd6b218d4ef9b48ec38b9a020d16a3363a2cd430f90c3634",
+    "Tests/Marcotrades/run_latency_tests.py": "e93c806fc85a26d1cb1e95fc8026ce8a2491aa4dde4e149cf83efe7a95a610e2",
+    "Tests/Marcotrades/run_lb_cluster_tests.py": "531ee15c712e5c8fcf229669582f04655136a300bad4defd2078c6edc4816867",
+    "Tools/instrument_daily_logging.py": "332e3f1978749fdcd791bcc170b3baa929af9f125ff0f69e2fef74ea0c4544f4"
+  }
+}

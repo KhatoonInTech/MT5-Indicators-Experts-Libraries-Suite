@@ -1,0 +1,57 @@
+2026.11.28 19:52:34 [XAUUSDc,PERIOD_M1] [HISTORY WARMUP] XAUUSDc PERIOD_M1: waiting for previous-day chart history for 2026.11.26 00:00. Load more chart bars if this persists.
+2026.11.28 19:52:34 [XAUUSDc,PERIOD_M1] [HISTORY WARMUP] XAUUSDc PERIOD_M1: context from 2026.11.25 00:00; anchor/window from 2026.11.26 00:00. Previous context supplies swings/structure only; zones and drawings start at the window.
+2026.11.28 19:52:35 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795655700 known=2026.11.26 02:11; fixed candidate validation.
+2026.11.28 19:52:35 [XAUUSDc,PERIOD_M1] [LB GUARD ARMED] source=EXIT_ONLY_LB_BULL_1795665420_1795666320 side=BL trigger=LB_TRIGGER_BL_BSL structure=2026.11.26 04:23:00 available=2026.11.26 04:24:00; entry remains vetoed by IND overlap
+2026.11.28 19:52:35 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795661280 known=2026.11.26 04:47; fixed candidate validation.
+2026.11.28 19:52:36 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795675080 known=2026.11.26 06:55; fixed candidate validation.
+2026.11.28 19:52:36 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795677600 known=2026.11.26 07:30; fixed candidate validation.
+2026.11.28 19:52:36 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795679100 known=2026.11.26 08:06; fixed candidate validation.
+2026.11.28 19:52:36 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795680780 known=2026.11.26 08:28; fixed candidate validation.
+2026.11.28 19:52:36 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795682880 known=2026.11.26 08:57; fixed candidate validation.
+2026.11.28 19:52:36 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795683360 known=2026.11.26 09:15; fixed candidate validation.
+2026.11.28 19:52:37 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795686600 known=2026.11.26 10:04; fixed candidate validation.
+2026.11.28 19:52:37 [XAUUSDc,PERIOD_M1] [LB GUARD ARMED] source=EXIT_ONLY_LB_BULL_1795689960_1795690140 side=BL trigger=LB_TRIGGER_BL_IND structure=2026.11.26 10:55:00 available=2026.11.26 10:56:00; entry remains vetoed by IND overlap
+2026.11.28 19:52:37 [XAUUSDc,PERIOD_M1] [LB GUARD ARMED] source=EXIT_ONLY_LB_BULL_1795690680_1795691280 side=BL trigger=LB_TRIGGER_BL_BSL structure=2026.11.26 11:20:00 available=2026.11.26 11:21:00; entry remains vetoed by IND overlap
+2026.11.28 19:52:37 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795693680 known=2026.11.26 11:58; fixed candidate validation.
+2026.11.28 19:52:37 [XAUUSDc,PERIOD_M1] [LB GUARD ARMED] source=EXIT_ONLY_LB_BULL_1795692360_1795694520 side=BL trigger=LB_TRIGGER_BL_BSL structure=2026.11.26 12:08:00 available=2026.11.26 12:09:00; entry remains vetoed by IND overlap
+2026.11.28 19:52:37 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Swing POI_BEAR_1795694880 known=2026.11.26 12:47; fixed candidate validation.
+2026.11.28 19:52:38 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795699500 known=2026.11.26 13:44; fixed candidate validation.
+2026.11.28 19:52:38 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795700640 known=2026.11.26 13:54; fixed candidate validation.
+2026.11.28 19:52:38 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795702380 known=2026.11.26 14:29; fixed candidate validation.
+2026.11.28 19:52:39 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795707240 known=2026.11.26 15:42; fixed candidate validation.
+2026.11.28 19:52:39 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795707720 known=2026.11.26 15:56; fixed candidate validation.
+2026.11.28 19:52:39 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795705680 known=2026.11.26 16:17; fixed candidate validation.
+2026.11.28 19:52:39 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795711500 known=2026.11.26 17:12; fixed candidate validation.
+2026.11.28 19:52:40 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795714500 known=2026.11.26 17:56; fixed candidate validation.
+2026.11.28 19:52:40 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795716840 known=2026.11.26 18:22; fixed candidate validation.
+2026.11.28 19:52:40 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795717920 known=2026.11.26 18:51; fixed candidate validation.
+2026.11.28 19:52:41 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795736460 known=2026.11.26 23:55; fixed candidate validation.
+2026.11.28 20:45:50 [XAUUSDc,PERIOD_M1] [HISTORY WARMUP] XAUUSDc PERIOD_M1: waiting for previous-day chart history for 2026.11.26 00:00. Load more chart bars if this persists.
+2026.11.28 20:45:50 [XAUUSDc,PERIOD_M1] [HISTORY WARMUP] XAUUSDc PERIOD_M1: context from 2026.11.25 00:00; anchor/window from 2026.11.26 00:00. Previous context supplies swings/structure only; zones and drawings start at the window.
+2026.11.28 20:45:51 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795655700 known=2026.11.26 02:11; fixed candidate validation.
+2026.11.28 20:45:51 [XAUUSDc,PERIOD_M1] [LB GUARD ARMED] source=EXIT_ONLY_LB_BULL_1795665420_1795666320 side=BL trigger=LB_TRIGGER_BL_BSL structure=2026.11.26 04:23:00 available=2026.11.26 04:24:00; entry remains vetoed by IND overlap
+2026.11.28 20:45:51 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795661280 known=2026.11.26 04:47; fixed candidate validation.
+2026.11.28 20:45:52 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795675080 known=2026.11.26 06:55; fixed candidate validation.
+2026.11.28 20:45:52 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795677600 known=2026.11.26 07:30; fixed candidate validation.
+2026.11.28 20:45:52 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795679100 known=2026.11.26 08:06; fixed candidate validation.
+2026.11.28 20:45:52 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795680780 known=2026.11.26 08:28; fixed candidate validation.
+2026.11.28 20:45:52 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795682880 known=2026.11.26 08:57; fixed candidate validation.
+2026.11.28 20:45:53 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795683360 known=2026.11.26 09:15; fixed candidate validation.
+2026.11.28 20:45:53 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795686600 known=2026.11.26 10:04; fixed candidate validation.
+2026.11.28 20:45:53 [XAUUSDc,PERIOD_M1] [LB GUARD ARMED] source=EXIT_ONLY_LB_BULL_1795689960_1795690140 side=BL trigger=LB_TRIGGER_BL_IND structure=2026.11.26 10:55:00 available=2026.11.26 10:56:00; entry remains vetoed by IND overlap
+2026.11.28 20:45:54 [XAUUSDc,PERIOD_M1] [LB GUARD ARMED] source=EXIT_ONLY_LB_BULL_1795690680_1795691280 side=BL trigger=LB_TRIGGER_BL_BSL structure=2026.11.26 11:20:00 available=2026.11.26 11:21:00; entry remains vetoed by IND overlap
+2026.11.28 20:45:54 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795693680 known=2026.11.26 11:58; fixed candidate validation.
+2026.11.28 20:45:54 [XAUUSDc,PERIOD_M1] [LB GUARD ARMED] source=EXIT_ONLY_LB_BULL_1795692360_1795694520 side=BL trigger=LB_TRIGGER_BL_BSL structure=2026.11.26 12:08:00 available=2026.11.26 12:09:00; entry remains vetoed by IND overlap
+2026.11.28 20:45:55 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Swing POI_BEAR_1795694880 known=2026.11.26 12:47; fixed candidate validation.
+2026.11.28 20:45:55 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795699500 known=2026.11.26 13:44; fixed candidate validation.
+2026.11.28 20:45:55 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795700640 known=2026.11.26 13:54; fixed candidate validation.
+2026.11.28 20:45:56 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BULL_1795702380 known=2026.11.26 14:29; fixed candidate validation.
+2026.11.28 20:45:56 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795707240 known=2026.11.26 15:42; fixed candidate validation.
+2026.11.28 20:45:56 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795707720 known=2026.11.26 15:56; fixed candidate validation.
+2026.11.28 20:45:57 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795705680 known=2026.11.26 16:17; fixed candidate validation.
+2026.11.28 20:45:57 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795711500 known=2026.11.26 17:12; fixed candidate validation.
+2026.11.28 20:45:58 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795714500 known=2026.11.26 17:56; fixed candidate validation.
+2026.11.28 20:45:58 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795716840 known=2026.11.26 18:22; fixed candidate validation.
+2026.11.28 20:45:58 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795717920 known=2026.11.26 18:51; fixed candidate validation.
+2026.11.28 20:45:59 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795736460 known=2026.11.26 23:55; fixed candidate validation.
+2026.11.28 21:58:59 [XAUUSDc,PERIOD_M1] [LIFECYCLE] Deinit reason=2

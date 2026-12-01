@@ -1,0 +1,9 @@
+2026.11.28 14:12:41 [XAUUSDc,PERIOD_M1] [HISTORY WARMUP] XAUUSDc PERIOD_M1: waiting for previous-day chart history for 2026.11.25 00:00. Load more chart bars if this persists.
+2026.11.28 14:12:41 [XAUUSDc,PERIOD_M1] [HISTORY WARMUP] XAUUSDc PERIOD_M1: context from 2026.11.24 00:00; anchor/window from 2026.11.25 00:00. Previous context supplies swings/structure only; zones and drawings start at the window.
+2026.11.28 14:12:42 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] 1m zone=Swing POI_BULL_1795579800 origin=2026.11.25 04:10 known=2026.11.25 05:25 bounds=3542.87200000..3544.65100000 before=BEARISH after=BEARISH; not an inducement.
+2026.11.28 14:12:42 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] 1m zone=Demand / Supply_BULL_1795569900 origin=2026.11.25 01:25 known=2026.11.25 05:40 bounds=3533.50100000..3540.79300000 before=BEARISH after=BEARISH; not an inducement.
+2026.11.28 14:12:43 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] 1m zone=Demand / Supply_BULL_1795598940 origin=2026.11.25 09:29 known=2026.11.25 09:58 bounds=3523.53900000..3525.49000000 before=BEARISH after=BEARISH; not an inducement.
+2026.11.28 14:12:43 [XAUUSDc,PERIOD_M1] [LB GUARD ARMED] source=EXIT_ONLY_LB_BULL_1795598940_1795600920 side=BL trigger=LB_TRIGGER_BL_IND structure=2026.11.25 10:08:00 available=2026.11.25 10:09:00; entry remains vetoed by IND overlap
+2026.11.28 14:12:43 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] 1m zone=Demand / Supply_BULL_1795602960 origin=2026.11.25 10:36 known=2026.11.25 10:52 bounds=3527.63100000..3530.25700000 before=BEARISH after=BEARISH; not an inducement.
+2026.11.28 14:12:46 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] 1m zone=Demand / Supply_BULL_1795623180 origin=2026.11.25 16:13 known=2026.11.25 16:54 bounds=3445.78300000..3452.86000000 before=BEARISH after=BEARISH; not an inducement.
+2026.11.28 14:14:49 [XAUUSDc,PERIOD_M1] [LIFECYCLE] Deinit reason=9

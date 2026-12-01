@@ -1,0 +1,11 @@
+2026.11.28 18:53:21 [XAUUSDc,PERIOD_M1] [HISTORY WARMUP] XAUUSDc PERIOD_M1: context from 2026.11.25 00:00; anchor/window from 2026.11.26 00:00. Previous context supplies swings/structure only; zones and drawings start at the window.
+2026.11.28 18:53:21 [XAUUSDc,PERIOD_M1] [LIQUIDITY IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795652340 known=2026.11.26 00:37; fixed candidate validation.
+2026.11.28 18:53:21 [XAUUSDc,PERIOD_M1] [LIQUIDITY IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795656420 known=2026.11.26 02:00; fixed candidate validation.
+2026.11.28 19:08:10 [XAUUSDc,PERIOD_M1] [HISTORY WARMUP] XAUUSDc PERIOD_M1: context from 2026.11.25 00:00; anchor/window from 2026.11.26 00:00. Previous context supplies swings/structure only; zones and drawings start at the window.
+2026.11.28 19:08:11 [XAUUSDc,PERIOD_M1] [LIQUIDITY IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795652340 known=2026.11.26 00:37; fixed candidate validation.
+2026.11.28 19:08:11 [XAUUSDc,PERIOD_M1] [LIQUIDITY IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795656420 known=2026.11.26 02:00; fixed candidate validation.
+2026.11.28 19:08:23 [XAUUSDc,PERIOD_M1] [HISTORY WARMUP] XAUUSDc PERIOD_M1: waiting for previous-day chart history for 2026.11.26 00:00. Load more chart bars if this persists.
+2026.11.28 19:08:23 [XAUUSDc,PERIOD_M1] [HISTORY WARMUP] XAUUSDc PERIOD_M1: context from 2026.11.25 00:00; anchor/window from 2026.11.26 00:00. Previous context supplies swings/structure only; zones and drawings start at the window.
+2026.11.28 19:08:24 [XAUUSDc,PERIOD_M1] [LIQUIDITY IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795652340 known=2026.11.26 00:37; fixed candidate validation.
+2026.11.28 19:08:24 [XAUUSDc,PERIOD_M1] [LIQUIDITY IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795656420 known=2026.11.26 02:00; fixed candidate validation.
+2026.11.28 19:09:53 [XAUUSDc,PERIOD_M1] [LIFECYCLE] Deinit reason=5

@@ -1,0 +1,9 @@
+2026.11.25 20:44:23 [USTECc,PERIOD_M2] [HISTORY WARMUP] USTECc PERIOD_M2: waiting for previous-day chart history for 2026.11.25 00:00. Load more chart bars if this persists.
+2026.11.25 20:44:23 [USTECc,PERIOD_M2] [HISTORY WARMUP] USTECc PERIOD_M2: context from 2026.11.24 00:00; anchor/window from 2026.11.25 00:00. Previous context supplies swings/structure only; zones and drawings start at the window.
+2026.11.25 20:44:24 [USTECc,PERIOD_M2] [IND STRUCTURE REJECT] 2m zone=Swing POI_BULL_1795575840 origin=2026.11.25 03:04 known=2026.11.25 05:24 bounds=25859.40000000..25895.39000000 before=BEARISH after=BEARISH; not an inducement.
+2026.11.25 20:44:24 [USTECc,PERIOD_M2] [IND STRUCTURE REJECT] 2m zone=Demand / Supply_BEAR_1795593600 origin=2026.11.25 08:00 known=2026.11.25 08:26 bounds=25734.40000000..25780.89000000 before=BULLISH after=BULLISH; not an inducement.
+2026.11.25 20:44:24 [USTECc,PERIOD_M2] [IND STRUCTURE REJECT] 2m zone=Demand / Supply_BEAR_1795588680 origin=2026.11.25 06:38 known=2026.11.25 08:42 bounds=25859.89000000..25874.64000000 before=BULLISH after=BULLISH; not an inducement.
+2026.11.25 20:44:24 [USTECc,PERIOD_M2] [IND STRUCTURE REJECT] 2m zone=Demand / Supply_BULL_1795592280 origin=2026.11.25 07:38 known=2026.11.25 09:36 bounds=25594.39000000..25641.13000000 before=BEARISH after=BEARISH; not an inducement.
+2026.11.25 20:44:24 [USTECc,PERIOD_M2] [IND STRUCTURE REJECT] 2m zone=Demand / Supply_BULL_1795602480 origin=2026.11.25 10:28 known=2026.11.25 10:50 bounds=25532.65000000..25589.90000000 before=BEARISH after=BEARISH; not an inducement.
+2026.11.25 20:44:24 [USTECc,PERIOD_M2] [IND STRUCTURE REJECT] 2m zone=Demand / Supply_BULL_1795615440 origin=2026.11.25 14:04 known=2026.11.25 14:24 bounds=25354.39000000..25387.13000000 before=BEARISH after=BEARISH; not an inducement.
+2026.11.25 21:08:24 [USTECc,PERIOD_M2] [LIFECYCLE] Deinit reason=3

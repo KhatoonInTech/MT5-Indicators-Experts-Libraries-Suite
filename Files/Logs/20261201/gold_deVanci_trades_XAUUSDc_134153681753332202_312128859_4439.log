@@ -1,0 +1,10 @@
+2026.12.01 12:51:42 [XAUUSDc,PERIOD_M15] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795388460 known=2026.11.22 23:15; fixed candidate validation.
+2026.12.01 12:51:42 [XAUUSDc,PERIOD_M15] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795388460 known=2026.11.22 23:15; fixed candidate validation.
+2026.12.01 12:51:42 [XAUUSDc,PERIOD_M15] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795388460 known=2026.11.22 23:15; fixed candidate validation.
+2026.12.01 12:51:42 [XAUUSDc,PERIOD_M15] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795388460 known=2026.11.22 23:15; fixed candidate validation.
+2026.12.01 12:51:42 [XAUUSDc,PERIOD_M15] [IND STRUCTURE REJECT] zone=Demand / Supply_BEAR_1795388460 known=2026.11.22 23:15; fixed candidate validation.
+2026.12.01 12:54:45 [XAUUSDc,PERIOD_M15] [GOLD TICK HISTORY REQUIRED] XAUUSDc from=2026.11.22 23:38:00 through=2026.11.22 23:39:00; cannot simulate the first post-close tick; no estimated fill substituted
+2026.12.01 12:54:45 [XAUUSDc,PERIOD_M15] [SIMULATION SKIPPED] XAUUSDc PERIOD_M1: initialization failed after recheck
+2026.12.01 12:56:31 [XAUUSDc,PERIOD_M15] [BATCH COVERAGE] Attempted 1; completed 0; skipped 1. Incomplete coverage: XAUUSDc PERIOD_M1
+2026.12.01 12:56:31 [XAUUSDc,PERIOD_M15] [INDICATOR SIMULATION] XAUUSDc PERIOD_M1 skipped: simulation data unavailable
+2026.12.01 18:42:18 [XAUUSDc,PERIOD_M15] [LIFECYCLE] Deinit reason=2

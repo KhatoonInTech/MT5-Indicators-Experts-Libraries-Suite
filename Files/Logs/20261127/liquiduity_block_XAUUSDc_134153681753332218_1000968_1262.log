@@ -1,0 +1,6 @@
+2026.11.27 22:12:55 [XAUUSDc,PERIOD_M1] [HISTORY WARMUP] XAUUSDc PERIOD_M1: context from 2026.11.26 00:00; anchor/window from 2026.11.27 00:00. Previous context supplies swings/structure only; zones and drawings start at the window.
+2026.11.27 22:12:56 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] 1m zone=Demand / Supply_BEAR_1795748520 origin=2026.11.27 03:02 known=2026.11.27 03:22 bounds=3631.15600000..3637.23900000 before=BULLISH after=BULLISH; not an inducement.
+2026.11.27 22:12:57 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] 1m zone=Demand / Supply_BULL_1795768620 origin=2026.11.27 08:37 known=2026.11.27 10:19 bounds=3667.85100000..3671.11300000 before=BEARISH after=BEARISH; not an inducement.
+2026.11.27 22:12:59 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] 1m zone=Demand / Supply_BEAR_1795782720 origin=2026.11.27 12:32 known=2026.11.27 13:02 bounds=3669.22200000..3671.97800000 before=BULLISH after=BULLISH; not an inducement.
+2026.11.27 22:12:59 [XAUUSDc,PERIOD_M1] [IND STRUCTURE REJECT] 1m zone=Demand / Supply_BULL_1795759620 origin=2026.11.27 06:07 known=2026.11.27 13:45 bounds=3638.93300000..3642.41400000 before=BEARISH after=BEARISH; not an inducement.
+2026.11.27 22:13:44 [XAUUSDc,PERIOD_M1] [LIFECYCLE] Deinit reason=5
